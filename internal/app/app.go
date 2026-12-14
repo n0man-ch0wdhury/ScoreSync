@@ -200,7 +200,7 @@ func (a *App) wire(ctx context.Context) error {
 			IPPolicy:       mw.Policy{Name: "ip", Rate: cfg.RateLimit.IPPerSecond, Period: time.Second, Burst: cfg.RateLimit.IPBurst},
 			AuthPolicy:     perMinute("auth", cfg.RateLimit.AuthPerMinute, cfg.RateLimit.AuthBurst),
 			ScorePolicy:    perMinute("score", cfg.RateLimit.ScorePerMin, cfg.RateLimit.ScoreBurst),
-			MetricsHandler: metricsHandler, OpenAPISpec: api.OpenAPI,
+			MetricsHandler: metricsHandler, OpenAPISpec: api.OpenAPI, DocsEnabled: cfg.HTTP.DocsEnabled,
 		}, limiter, a.Hub, httpd.Readiness{"postgres": a.DB.Ping, "redis": a.pingRedis}, log, m)
 	}
 

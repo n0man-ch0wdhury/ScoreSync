@@ -44,6 +44,7 @@ type HTTPConfig struct {
 	MaxInFlight       int
 	TrustedProxies    []netip.Prefix
 	CORSOrigins       []string
+	DocsEnabled       bool
 }
 
 type DatabaseConfig struct {
@@ -168,6 +169,7 @@ func Load(requireAuth bool) (*Config, error) {
 		MaxInFlight:       r.int("HTTP_MAX_IN_FLIGHT", 2000),
 		TrustedProxies:    r.prefixes("TRUSTED_PROXIES"),
 		CORSOrigins:       r.list("CORS_ALLOWED_ORIGINS"),
+		DocsEnabled:       r.bool("DOCS_ENABLED", true),
 	}
 
 	c.Database = DatabaseConfig{

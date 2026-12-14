@@ -45,6 +45,8 @@ type Config struct {
 	// are served on a separate internal listener).
 	MetricsHandler http.Handler
 	OpenAPISpec    []byte
+	// DocsEnabled serves Swagger UI at /docs.
+	DocsEnabled bool
 }
 
 // Readiness checks named dependencies.
@@ -101,6 +103,10 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("Cache-Control", "public, max-age=300")
 			_, _ = w.Write(s.cfg.OpenAPISpec)
 		})
+		if s.cfg.DocsEnabled {
+			r.Get("/docs", serveDocsPage)
+			r.Get("/docs/init.js", serveDocsInit)
+		}
 	}
 
 	auth := mw.RequireAuth(writeError)
