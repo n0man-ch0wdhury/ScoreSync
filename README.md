@@ -23,6 +23,8 @@ the source of truth, and **Redis Sorted Sets** serve the rankings. A
 | [docs/architecture.md](docs/architecture.md) | System and ER diagrams, Redis key design, algorithms, write/read paths, failure analysis |
 | [docs/architecture-decisions.md](docs/architecture-decisions.md) | Answers to the ten design questions, technology ADRs, explicit assumptions |
 | [api/openapi.yaml](api/openapi.yaml) | OpenAPI 3.1 spec (also served at `GET /openapi.yaml`) |
+| [docs/api-examples.md](docs/api-examples.md) | Copy-paste `curl` flows and the error format |
+| [docs/operations.md](docs/operations.md) | Deployment, configuration, metrics and alerts, runbook, backup and recovery |
 
 ## Quick start (Docker)
 
@@ -32,6 +34,10 @@ make up                       # postgres, redis, migrate, api×2, worker, nginx,
 make seed                     # demo games, 60 players, scores (prints generated passwords)
 curl localhost:8080/api/v1/leaderboards/global
 ```
+
+Grafana runs on `localhost:3000` (with the "ScoreSync Overview" dashboard) and
+Prometheus on `localhost:9090`. `make backup` / `make restore FILE=...` protect the
+database. See [docs/operations.md](docs/operations.md).
 
 ## Example requests
 
@@ -59,7 +65,16 @@ make help
 
 ## Verified results (2026-12-14, AMD Ryzen 7 250, local Docker)
 
-* `go vet ./...` is clean.
+* `go vet ./...` is clean, and `golangci-lint` v2.16.0 reports 0 issues (`make lint`).
+* A full `docker compose` stack was smoke-tested:
+  * all services healthy; seed data loaded;
+  * a submission returned its live rank; around-me, the daily board and the SSE stream
+    all served correctly;
+  * a spoofed `X-Forwarded-For` was ignored, and `/metrics` is blocked at the edge;
+  * all Prometheus targets were up with 12 alert rules loaded, and every dashboard
+    query is valid;
+  * a backup and restore round trip returned the data exactly;
+  * a SIGTERM drained an API replica gracefully in about 3 s.
 * `go test -race ./...` passes: unit tests plus 24 integration tests. The integration
   tests cover auth, refresh reuse, lockout, RBAC, input hardening, idempotency,
   concurrency, outbox retry and dead-letter, rebuild under concurrent writes,
@@ -82,7 +97,12 @@ aggregate):
 
 These are laptop and loopback numbers, not production capacity claims.
 
-## Remaining work
+## Known limitations
 
-Still to do: the Grafana dashboard JSON, `docs/operations.md` (deployment, backup and
-restore, runbook), a `docker compose up` end-to-end smoke run, and a golangci-lint pass.
+* Lower-is-better games (speedruns) are not supported yet. Neither are ad-hoc
+  competitions with custom windows, nor cookie-based refresh tokens for browsers. See
+  the assumptions in [architecture-decisions.md](docs/architecture-decisions.md).
+* Rank history covers only the top `ARCHIVE_TOP_N` players per board, from the day the
+  worker first ran.
+* A user suspended while one of their submissions is in flight can, in a narrow race,
+  reappear on a board until the next reconciliation.
