@@ -69,6 +69,10 @@ ADMIN=$(curl -s $API/auth/login -H 'Content-Type: application/json' \
 curl -s $API/games -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{"slug":"speed-run","name":"Speed Run","scoring_strategy":"best","max_score":100000,"global_weight":100}'
 
+# Lower-is-better (e.g. a time in milliseconds): the fastest run ranks first.
+curl -s $API/games -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"slug":"time-trial","name":"Time Trial","sort_order":"asc","max_score":600000}'
+
 curl -s -X PATCH $API/games/$GAME -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{"status":"inactive"}'                                             # stop accepting scores
 

@@ -170,7 +170,7 @@ scripts stay valid under Redis Cluster.
 
 | Key | Type | Purpose |
 |---|---|---|
-| `{leaderboard:global}` | ZSET | All-time global points |
+| `{leaderboard:global}` | ZSET | All-time global points (game boards store the *rank value*, see §5) |
 | `{leaderboard:game:<game_id>}` | ZSET | All-time game board |
 | `{leaderboard:daily:2026-12-14}` | ZSET | Global daily |
 | `{leaderboard:weekly:2026-W51}` | ZSET | Global weekly (ISO week) |
@@ -217,7 +217,29 @@ no scan.
 **Validation.** A score is an integer `0 ≤ score ≤ game.max_score`. Games may set
 `max_score ≤ 10^12`. Cumulative totals saturate at 2^53−1, the exact-float limit.
 Games that need decimals use scaled integer units (for example milliseconds or
-centi-points). Only higher-is-better games are supported for now.
+centi-points).
+
+**Sort order (lower-is-better games).** Each game has an immutable `sort_order`.
+`desc` (the default) means higher values rank first. `asc` means lower values rank
+first, for times, strokes or moves. `asc` requires the `best` strategy, because a
+cumulative total where lower is better has no meaning; both the API and a database
+`CHECK` constraint enforce this. The implementation keeps one rule everywhere,
+"higher rank value ranks first", through a single mapping:
+
+```
+rank_value = value          (desc)
+rank_value = −value         (asc)
+```
+
+* **Redis** stores the rank value as the sorted-set score. The atomic scripts are
+  unchanged: "only apply a strictly greater value" now means "only apply a strictly
+  faster time", so a slower run never overwrites a personal best. The tie-break member
+  works as before (the first to reach the time ranks higher). Readers negate scores
+  back, using the direction carried on `domain.Board`.
+* **PostgreSQL** keeps the minimum as `best_score` (`LEAST`), and every SQL ranking
+  orders by the same `rank_value`. Rebuilds, reconciliation, the archive and reports
+  therefore match Redis rank for rank.
+* **API values** are always the real game values (e.g. `80000` ms), never negated.
 
 **Global aggregation.** Each game normalises its value to points and contributes them
 to the global board:
@@ -229,6 +251,9 @@ global_points(user)      = Σ contribution over games with global_weight > 0
 
 With the default `global_weight = 100`, a perfect `best` score is worth **10,000
 points**. This keeps a game scored 0–100 comparable with one scored 0–1,000,000.
+For lower-is-better games, the distance below the bound earns the points:
+`floor((max_score − value) × global_weight × 100 / max_score)`. A perfect 0 is worth
+the full 10,000 points, and a value of `max_score` is worth 0.
 Weight `0` excludes a game from global rankings. For cumulative games the contribution
 grows without bound (10,000 points per max-score-equivalent), which is intentional and
 documented. Users without any submission in a weighted game do not appear. The global

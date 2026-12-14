@@ -293,7 +293,7 @@ containers. The full suite runs with `-race`.
 | Topic | Assumption |
 |---|---|
 | Score type | Non-negative integers. Decimals are expressed in scaled units. |
-| Ordering | Higher is better. Lower-is-better games (speedruns) are future work, via a `sort_order` column and negated values. |
+| Ordering | Per game: `sort_order` `desc` (higher is better, default) or `asc` (lower is better, `best` strategy only). Immutable after creation. |
 | Idempotency key | Required on score submission (1–128 chars, scoped per user, retained with the submission permanently). |
 | Leaderboard reads | Public (no auth). `/me` variants require auth. Rate-limited per IP. |
 | Reports | ADMIN only. They expose per-user activity (submission counts). |

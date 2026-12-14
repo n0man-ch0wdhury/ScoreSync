@@ -8,9 +8,12 @@ info:
     real-time leaderboards backed by Redis Sorted Sets.
 
     **Scores** are non-negative integers bounded by each game's `max_score`.
-    Higher ranks first; ties are broken by who reached the value first, then
-    by user id. Global points per game are
-    `floor(value * global_weight * 100 / max_score)`.
+    Each game has a `sort_order`: `desc` (higher ranks first, default) or
+    `asc` (lower ranks first, e.g. times; requires the `best` strategy).
+    Ties are broken by who reached the value first, then by user id. Global
+    points per game are `floor(value * global_weight * 100 / max_score)`, or
+    `floor((max_score - value) * global_weight * 100 / max_score)` for `asc`
+    games. All values in responses are the real game values.
 
     **Errors** always use the envelope
     `{"error": {"code", "message", "details"?, "request_id"}}`.
@@ -605,6 +608,11 @@ components:
         name: { type: string, maxLength: 100 }
         description: { type: string, maxLength: 2000 }
         scoring_strategy: { type: string, enum: [best, cumulative], default: best }
+        sort_order:
+          type: string
+          enum: [desc, asc]
+          default: desc
+          description: "desc = higher is better; asc = lower is better (requires scoring_strategy=best). Immutable." 
         max_score: { type: integer, minimum: 1, maximum: 1000000000000 }
         global_weight: { type: integer, minimum: 0, maximum: 1000, default: 100 }
     Game:
@@ -615,6 +623,7 @@ components:
         name: { type: string }
         description: { type: string }
         scoring_strategy: { type: string, enum: [best, cumulative] }
+        sort_order: { type: string, enum: [desc, asc] }
         max_score: { type: integer }
         global_weight: { type: integer }
         status: { type: string, enum: [active, inactive] }

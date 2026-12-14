@@ -6,6 +6,8 @@ the source of truth, and **Redis Sorted Sets** serve the rankings. A
 
 * Global, per-game, daily, weekly, monthly and all-time leaderboards; rank, percentile,
   around-me, pagination; live updates over Server-Sent Events
+* Higher-is-better and lower-is-better games (`sort_order: asc` for times, strokes,
+  moves), with best or cumulative scoring
 * Deterministic tie-breaks (earliest achiever wins) encoded in the sorted-set member
   and mirrored exactly in SQL
 * Idempotent submissions (`Idempotency-Key`), atomic Lua updates, outbox retries with
@@ -75,10 +77,11 @@ make help
     query is valid;
   * a backup and restore round trip returned the data exactly;
   * a SIGTERM drained an API replica gracefully in about 3 s.
-* `go test -race ./...` passes: unit tests plus 24 integration tests. The integration
+* `go test -race ./...` passes: unit tests plus 25 integration tests. The integration
   tests cover auth, refresh reuse, lockout, RBAC, input hardening, idempotency,
   concurrency, outbox retry and dead-letter, rebuild under concurrent writes,
-  reconciliation after Redis loss, suspension, archive, reports, CSV and SSE.
+  reconciliation after Redis loss, suspension, archive, reports, CSV, SSE and
+  lower-is-better games.
 
 Benchmarks on a 100k-player board (concurrent rows use `RunParallel`, so ns/op is
 aggregate):
@@ -99,9 +102,9 @@ These are laptop and loopback numbers, not production capacity claims.
 
 ## Known limitations
 
-* Lower-is-better games (speedruns) are not supported yet. Neither are ad-hoc
-  competitions with custom windows, nor cookie-based refresh tokens for browsers. See
-  the assumptions in [architecture-decisions.md](docs/architecture-decisions.md).
+* Ad-hoc competitions with custom windows and cookie-based refresh tokens for browsers
+  are not implemented yet. See the assumptions in
+  [architecture-decisions.md](docs/architecture-decisions.md).
 * Rank history covers only the top `ARCHIVE_TOP_N` players per board, from the day the
   worker first ran.
 * A user suspended while one of their submissions is in flight can, in a narrow race,
