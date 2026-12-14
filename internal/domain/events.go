@@ -40,6 +40,9 @@ type ScoreRecorded struct {
 	MaxScore     int64           `json:"max_score"`
 	GlobalWeight int             `json:"global_weight"`
 	Periods      []PeriodValue   `json:"periods"`
+	// Competitions holds the player's absolute state in every competition
+	// of this game whose window contains the submission (v1 events: none).
+	Competitions []CompetitionValue `json:"competitions,omitempty"`
 }
 
 // NewScoreRecorded builds the event from the post-upsert stats rows.
@@ -76,6 +79,9 @@ func DefaultRetention() Retention {
 		PeriodDaily:   7 * 24 * time.Hour,
 		PeriodWeekly:  28 * 24 * time.Hour,
 		PeriodMonthly: 90 * 24 * time.Hour,
+		// Ended competitions stay live in Redis for a month; final standings
+		// are served from PostgreSQL afterwards.
+		PeriodCompetition: 30 * 24 * time.Hour,
 	}
 }
 
@@ -118,7 +124,46 @@ func (e *ScoreRecorded) BoardUpdates(cal Calendar, ret Retention) ([]BoardUpdate
 			})
 		}
 	}
+	for _, cv := range e.Competitions {
+		if cv.CompetitionID == uuid.Nil || !cv.EndsAt.After(cv.StartsAt) {
+			return nil, fmt.Errorf("score.recorded: invalid competition value %+v", cv)
+		}
+		p := CompetitionPeriod(cv.CompetitionID, cv.StartsAt, cv.EndsAt)
+		gb := GameBoard(e.GameID, p)
+		gb.LowerIsBetter = lower
+		out = append(out, BoardUpdate{
+			Board: gb, UserID: e.UserID, LowerIsBetter: lower,
+			Value: max(0, min(cv.Value, MaxExactScore)), AchievedAt: cv.AchievedAt, ExpireAt: ret.ExpireAt(p),
+		})
+	}
 	return out, nil
+}
+
+// RestrictCompetitions keeps only competition values whose competition still
+// exists and whose *current* window contains the submission, and refreshes
+// the window bounds. Workers call it before applying an event, so a
+// competition that was deleted or re-windowed after the submission is never
+// resurrected by a stale event.
+func (e *ScoreRecorded) RestrictCompetitions(current map[uuid.UUID]Competition) {
+	kept := e.Competitions[:0]
+	for _, cv := range e.Competitions {
+		c, ok := current[cv.CompetitionID]
+		if !ok || !c.Contains(e.SubmittedAt) {
+			continue
+		}
+		cv.StartsAt, cv.EndsAt = c.StartsAt, c.EndsAt
+		kept = append(kept, cv)
+	}
+	e.Competitions = kept
+}
+
+// CompetitionIDs lists the competitions referenced by the event.
+func (e *ScoreRecorded) CompetitionIDs() []uuid.UUID {
+	ids := make([]uuid.UUID, len(e.Competitions))
+	for i, cv := range e.Competitions {
+		ids[i] = cv.CompetitionID
+	}
+	return ids
 }
 
 // UserStatusChanged is emitted when an account is suspended or reactivated.
@@ -133,16 +178,20 @@ const (
 	RebuildAll    RebuildScope = "all"
 	RebuildGlobal RebuildScope = "global"
 	RebuildGame   RebuildScope = "game"
+	// RebuildCompetition rebuilds one competition board (after creation or a
+	// window change).
+	RebuildCompetition RebuildScope = "competition"
 )
 
 // Valid reports whether s is a known scope.
 func (s RebuildScope) Valid() bool {
-	return s == RebuildAll || s == RebuildGlobal || s == RebuildGame
+	return s == RebuildAll || s == RebuildGlobal || s == RebuildGame || s == RebuildCompetition
 }
 
 // RebuildRequested asks the worker to regenerate boards from PostgreSQL.
 type RebuildRequested struct {
-	Scope  RebuildScope `json:"scope"`
-	GameID uuid.UUID    `json:"game_id,omitempty"`
-	Reason string       `json:"reason"`
+	Scope         RebuildScope `json:"scope"`
+	GameID        uuid.UUID    `json:"game_id,omitempty"`
+	CompetitionID uuid.UUID    `json:"competition_id,omitempty"`
+	Reason        string       `json:"reason"`
 }
