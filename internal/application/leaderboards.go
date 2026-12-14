@@ -25,6 +25,7 @@ type LeaderboardService struct {
 	scores  ScoreRepository
 	games   GameRepository
 	archive ArchiveRepository
+	comps   CompetitionRepository
 	cal     domain.Calendar
 	clock   Clock
 	cfg     LeaderboardConfig
@@ -33,12 +34,12 @@ type LeaderboardService struct {
 }
 
 func NewLeaderboardService(board LeaderboardStore, users UserRepository, scores ScoreRepository, games GameRepository,
-	archive ArchiveRepository, cal domain.Calendar, clock Clock, cfg LeaderboardConfig,
+	archive ArchiveRepository, comps CompetitionRepository, cal domain.Calendar, clock Clock, cfg LeaderboardConfig,
 	log *slog.Logger, metrics *observability.Metrics) *LeaderboardService {
 	if cfg.MaxOffset <= 0 {
 		cfg.MaxOffset = 1_000_000
 	}
-	return &LeaderboardService{board: board, users: users, scores: scores, games: games, archive: archive,
+	return &LeaderboardService{board: board, users: users, scores: scores, games: games, archive: archive, comps: comps,
 		cal: cal, clock: clock, cfg: cfg, log: log, metrics: metrics}
 }
 
@@ -82,6 +83,19 @@ func (s *LeaderboardService) ResolveBoard(ctx context.Context, q BoardQuery) (do
 	return domain.BoardFor(g, p), nil
 }
 
+// CompetitionBoard resolves a competition's board (with the game's order).
+func (s *LeaderboardService) CompetitionBoard(ctx context.Context, id uuid.UUID) (domain.Board, error) {
+	c, err := s.comps.GetByID(ctx, id)
+	if err != nil {
+		return domain.Board{}, err
+	}
+	g, err := s.games.GetByID(ctx, c.GameID)
+	if err != nil {
+		return domain.Board{}, err
+	}
+	return domain.CompetitionBoard(c, g), nil
+}
+
 // Page returns one page of a board.
 func (s *LeaderboardService) Page(ctx context.Context, b domain.Board, offset, limit int64) (*domain.Page, error) {
 	var v domain.Validator
@@ -96,7 +110,13 @@ func (s *LeaderboardService) Page(ctx context.Context, b domain.Board, offset, l
 	}
 	page := &domain.Page{Board: b, Entries: entries, Total: total, Offset: offset, Limit: limit, Source: "live"}
 	if total == 0 && s.isClosed(b.Period) {
-		entries, total, err = s.archive.Page(ctx, b, b.Period.LastDate(), offset, limit)
+		// Expired live keys: serve history from PostgreSQL. Competitions keep
+		// their entries forever, so their final standings are always exact.
+		if b.Period.Type == domain.PeriodCompetition {
+			entries, total, err = s.comps.Page(ctx, b, offset, limit)
+		} else {
+			entries, total, err = s.archive.Page(ctx, b, b.Period.LastDate(), offset, limit)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -122,10 +142,19 @@ func (s *LeaderboardService) Standing(ctx context.Context, b domain.Board, userI
 	if err != nil {
 		return nil, unavailable(err)
 	}
+	source := "live"
+	if st == nil && b.Period.Type == domain.PeriodCompetition && s.isClosed(b.Period) {
+		if exists, cerr := s.board.Count(ctx, b); cerr == nil && exists == 0 {
+			if st, err = s.comps.Standing(ctx, b, userID, radius); err != nil {
+				return nil, err
+			}
+			source = "archive"
+		}
+	}
 	if st == nil {
 		return nil, domain.ErrNotFound("ranking for this user on this leaderboard")
 	}
-	s.metrics.LeaderboardReads.WithLabelValues("standing", "live").Inc()
+	s.metrics.LeaderboardReads.WithLabelValues("standing", source).Inc()
 	if err := s.decorate(ctx, st.Neighbors); err != nil {
 		return nil, err
 	}

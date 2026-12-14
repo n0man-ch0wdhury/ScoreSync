@@ -30,6 +30,7 @@ type ScoreService struct {
 	tx      TxManager
 	users   UserRepository
 	games   GameRepository
+	comps   CompetitionRepository
 	scores  ScoreRepository
 	outbox  OutboxRepository
 	board   LeaderboardStore
@@ -40,7 +41,7 @@ type ScoreService struct {
 	metrics *observability.Metrics
 }
 
-func NewScoreService(tx TxManager, users UserRepository, games GameRepository, scores ScoreRepository, outbox OutboxRepository,
+func NewScoreService(tx TxManager, users UserRepository, games GameRepository, comps CompetitionRepository, scores ScoreRepository, outbox OutboxRepository,
 	board LeaderboardStore, cal domain.Calendar, clock Clock, cfg ScoreConfig,
 	log *slog.Logger, metrics *observability.Metrics) *ScoreService {
 	if cfg.SyncApplyTimeout <= 0 {
@@ -49,7 +50,7 @@ func NewScoreService(tx TxManager, users UserRepository, games GameRepository, s
 	if cfg.Retention == nil {
 		cfg.Retention = domain.DefaultRetention()
 	}
-	return &ScoreService{tx: tx, users: users, games: games, scores: scores, outbox: outbox, board: board,
+	return &ScoreService{tx: tx, users: users, games: games, comps: comps, scores: scores, outbox: outbox, board: board,
 		cal: cal, clock: clock, cfg: cfg, log: log, metrics: metrics}
 }
 
@@ -74,6 +75,8 @@ type SubmitResult struct {
 	Replayed   bool
 	SyncStatus string
 	Standing   *domain.Standing // game all-time standing, when available
+	// Competitions lists the live competitions this submission counted toward.
+	Competitions []domain.Competition
 }
 
 // Submit validates and records a score. The submission, the per-period
@@ -126,6 +129,16 @@ func (s *ScoreService) Submit(ctx context.Context, p *Principal, in SubmitInput)
 		if err := game.ValidateScore(in.Score); err != nil {
 			return err
 		}
+		// Shared lock: concurrent submissions never block each other, but a
+		// competition being created or re-windowed (exclusive lock) waits for
+		// this transaction, so its backfill can never miss this submission.
+		if err := s.comps.LockGameShared(ctx, game.ID); err != nil {
+			return err
+		}
+		live, err := s.comps.LiveForGame(ctx, game.ID, now)
+		if err != nil {
+			return err
+		}
 		sub := &domain.Submission{
 			ID: uuid.Must(uuid.NewV7()), UserID: p.UserID, GameID: in.GameID, Score: in.Score,
 			IdempotencyKey: in.IdempotencyKey, RequestHash: reqHash, ClientIP: in.ClientIP, SubmittedAt: now,
@@ -146,7 +159,18 @@ func (s *ScoreService) Submit(ctx context.Context, p *Principal, in SubmitInput)
 		if err != nil {
 			return err
 		}
+		compStats, err := s.comps.UpsertEntries(ctx, sub, live, game.LowerIsBetter())
+		if err != nil {
+			return err
+		}
 		event = domain.NewScoreRecorded(sub, game, stats, s.cal)
+		for i, c := range live {
+			v, at := compStats[i].LeaderboardValue(game.ScoringStrategy)
+			event.Competitions = append(event.Competitions, domain.CompetitionValue{
+				CompetitionID: c.ID, StartsAt: c.StartsAt, EndsAt: c.EndsAt, Value: v, AchievedAt: at,
+			})
+		}
+		res.Competitions = live
 		if eventID, err = s.outbox.Enqueue(ctx, domain.EventScoreRecorded, event, observability.InjectTraceContext(ctx)); err != nil {
 			return err
 		}

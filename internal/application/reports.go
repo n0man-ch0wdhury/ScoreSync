@@ -14,12 +14,41 @@ import (
 type ReportService struct {
 	reports ReportRepository
 	games   GameRepository
+	comps   CompetitionRepository
 	cal     domain.Calendar
 	clock   Clock
 }
 
-func NewReportService(reports ReportRepository, games GameRepository, cal domain.Calendar, clock Clock) *ReportService {
-	return &ReportService{reports: reports, games: games, cal: cal, clock: clock}
+func NewReportService(reports ReportRepository, games GameRepository, comps CompetitionRepository, cal domain.Calendar, clock Clock) *ReportService {
+	return &ReportService{reports: reports, games: games, comps: comps, cal: cal, clock: clock}
+}
+
+// CompetitionReport ranks a competition's players from PostgreSQL. ADMIN only.
+// Competitions have no "previous period", so rank changes are not reported.
+func (s *ReportService) CompetitionReport(ctx context.Context, p *Principal, id uuid.UUID, limit int) (*Report, error) {
+	if err := RequireAdmin(p); err != nil {
+		return nil, err
+	}
+	if limit == 0 {
+		limit = 100
+	}
+	if limit < 1 || limit > maxReportLimit {
+		return nil, domain.ErrValidation(domain.FieldError{Field: "limit", Message: "must be 1-1000"})
+	}
+	c, err := s.comps.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	g, err := s.games.GetByID(ctx, c.GameID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.comps.Report(ctx, id, limit)
+	if err != nil {
+		return nil, err
+	}
+	return &Report{Game: g, Competition: c, PeriodType: string(domain.PeriodCompetition), PeriodKey: c.Slug,
+		Start: c.StartsAt, End: c.EndsAt, Rows: rows, GeneratedAt: s.clock.Now().UTC()}, nil
 }
 
 // ReportRequest selects the window either by competition period (period +
@@ -36,6 +65,7 @@ type ReportRequest struct {
 // Report is a ranked report with comparison to the preceding window.
 type Report struct {
 	Game          *domain.Game
+	Competition   *domain.Competition
 	PeriodType    string
 	PeriodKey     string
 	Start         time.Time // inclusive instant

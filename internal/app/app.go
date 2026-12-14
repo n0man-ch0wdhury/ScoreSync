@@ -57,6 +57,7 @@ type App struct {
 	Outbox  *postgres.OutboxRepo
 	Boards  *postgres.BoardRepo
 	Archive *postgres.ArchiveRepo
+	Comps   *postgres.CompetitionRepo
 	Locker  *postgres.Locker
 	Store   *rds.LeaderboardStore
 	Limiter *rds.RateLimiter
@@ -124,6 +125,7 @@ func (a *App) wire(ctx context.Context) error {
 	a.Outbox, a.Boards = postgres.NewOutboxRepo(a.DB), postgres.NewBoardRepo(a.DB)
 	a.Archive, a.Locker = postgres.NewArchiveRepo(a.DB), postgres.NewLocker(a.Pool, log)
 	audit, reports := postgres.NewAuditRepo(a.DB), postgres.NewReportRepo(a.DB)
+	a.Comps = postgres.NewCompetitionRepo(a.DB)
 
 	a.Store = rds.NewLeaderboardStore(a.Redis)
 	if err := a.Store.LoadScripts(ctx); err != nil {
@@ -135,9 +137,10 @@ func (a *App) wire(ctx context.Context) error {
 
 	a.Calendar = domain.NewCalendar(cfg.Leaderboard.Timezone)
 	a.Retention = domain.Retention{
-		domain.PeriodDaily:   cfg.Leaderboard.RetentionDay,
-		domain.PeriodWeekly:  cfg.Leaderboard.RetentionWeek,
-		domain.PeriodMonthly: cfg.Leaderboard.RetentionMon,
+		domain.PeriodDaily:       cfg.Leaderboard.RetentionDay,
+		domain.PeriodWeekly:      cfg.Leaderboard.RetentionWeek,
+		domain.PeriodMonthly:     cfg.Leaderboard.RetentionMon,
+		domain.PeriodCompetition: cfg.Leaderboard.RetentionComp,
 	}
 
 	hasher, err := security.NewArgon2Hasher(security.ArgonParams{
@@ -158,16 +161,17 @@ func (a *App) wire(ctx context.Context) error {
 			application.AuthConfig{AccessTTL: cfg.Auth.AccessTTL, RefreshTTL: cfg.Auth.RefreshTTL}, log, m)
 	}
 
-	leaderboards := application.NewLeaderboardService(a.Store, a.Users, a.Scores, a.Games, a.Archive, a.Calendar, clock,
+	leaderboards := application.NewLeaderboardService(a.Store, a.Users, a.Scores, a.Games, a.Archive, a.Comps, a.Calendar, clock,
 		application.LeaderboardConfig{MaxPageSize: cfg.Leaderboard.MaxPageSize, MaxRadius: cfg.Leaderboard.MaxRadius}, log, m)
 	a.Services = httpd.Services{
 		Auth:  auth,
 		Users: application.NewUserService(a.Users, a.Scores),
 		Games: application.NewGameService(a.DB, a.Games, a.Outbox, a.Store, audit, a.Calendar, clock, log),
-		Scores: application.NewScoreService(a.DB, a.Users, a.Games, a.Scores, a.Outbox, a.Store, a.Calendar, clock,
+		Scores: application.NewScoreService(a.DB, a.Users, a.Games, a.Comps, a.Scores, a.Outbox, a.Store, a.Calendar, clock,
 			application.ScoreConfig{SyncApply: cfg.Leaderboard.SyncApply, Retention: a.Retention}, log, m),
 		Leaderboards: leaderboards,
-		Reports:      application.NewReportService(reports, a.Games, a.Calendar, clock),
+		Reports:      application.NewReportService(reports, a.Games, a.Comps, a.Calendar, clock),
+		Competitions: application.NewCompetitionService(a.DB, a.Comps, a.Games, a.Outbox, a.Store, audit, clock, log),
 		Admin: application.NewAdminService(a.DB, a.Users, a.Tokens, denylist, a.Outbox, a.Games, audit,
 			cfg.Auth.AccessTTL, log, m),
 	}
@@ -200,7 +204,7 @@ func (a *App) wire(ctx context.Context) error {
 		}, limiter, a.Hub, httpd.Readiness{"postgres": a.DB.Ping, "redis": a.pingRedis}, log, m)
 	}
 
-	a.Rebuilder = worker.NewRebuilder(a.Boards, a.Store, a.Outbox, a.Games, a.Locker, a.Calendar, a.Retention, clock, log, m)
+	a.Rebuilder = worker.NewRebuilder(a.Boards, a.Store, a.Outbox, a.Games, a.Comps, a.Locker, a.Calendar, a.Retention, clock, log, m)
 	a.Relay = worker.NewRelay(a.Outbox, a.Store, a.Users, a.Scores, a.Games, a.Rebuilder, a.Calendar, a.Retention, clock,
 		worker.RelayConfig{BatchSize: cfg.Outbox.BatchSize, Lease: cfg.Outbox.LeaseDuration, MaxAttempts: cfg.Outbox.MaxAttempts,
 			BaseBackoff: cfg.Outbox.BaseBackoff, MaxBackoff: cfg.Outbox.MaxBackoff, PollInterval: cfg.Outbox.PollInterval}, log, m)

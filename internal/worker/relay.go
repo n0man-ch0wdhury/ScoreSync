@@ -120,21 +120,38 @@ func (r *Relay) handleScores(ctx context.Context, events []application.OutboxEve
 		payload domain.ScoreRecorded
 		updates []domain.BoardUpdate
 	}
-	items := make([]item, 0, len(events))
-	userIDs := make([]uuid.UUID, 0, len(events))
+	decoded := make([]item, 0, len(events))
 	for _, ev := range events {
 		var p domain.ScoreRecorded
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			r.finish(ctx, ev, permanentError{fmt.Errorf("decode payload: %w", err)})
 			continue
 		}
-		ups, err := p.BoardUpdates(r.cal, r.ret)
+		decoded = append(decoded, item{ev: ev, payload: p})
+	}
+	// Apply competition values only against the competition's *current*
+	// window (it may have been edited or deleted since the submission).
+	ptrs := make([]*domain.ScoreRecorded, len(decoded))
+	for i := range decoded {
+		ptrs[i] = &decoded[i].payload
+	}
+	if err := r.rebuilder.RestrictCompetitions(ctx, ptrs); err != nil {
+		for _, it := range decoded {
+			r.finish(ctx, it.ev, err)
+		}
+		return err
+	}
+	items := make([]item, 0, len(decoded))
+	userIDs := make([]uuid.UUID, 0, len(decoded))
+	for _, it := range decoded {
+		ups, err := it.payload.BoardUpdates(r.cal, r.ret)
 		if err != nil {
-			r.finish(ctx, ev, permanentError{err})
+			r.finish(ctx, it.ev, permanentError{err})
 			continue
 		}
-		items = append(items, item{ev: ev, payload: p, updates: ups})
-		userIDs = append(userIDs, p.UserID)
+		it.updates = ups
+		items = append(items, it)
+		userIDs = append(userIDs, it.payload.UserID)
 	}
 	if len(items) == 0 {
 		return nil
@@ -221,6 +238,9 @@ func (r *Relay) handleControl(ctx context.Context, ev application.OutboxEvent) e
 		if err := json.Unmarshal(ev.Payload, &p); err != nil || !p.Scope.Valid() {
 			return permanentError{fmt.Errorf("decode rebuild payload: %w", err)}
 		}
+		if p.Scope == domain.RebuildCompetition {
+			return r.rebuilder.RebuildCompetition(ctx, p.CompetitionID)
+		}
 		return r.rebuilder.RebuildScope(ctx, p.Scope, p.GameID)
 	default:
 		return permanentError{fmt.Errorf("unknown event type %q", ev.Type)}
@@ -235,6 +255,11 @@ func (r *Relay) liveSince() time.Time {
 	}
 	t := r.clock.Now().Add(-longest - 32*24*time.Hour)
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// competitionsLiveSince: competitions ending after this may still have keys.
+func (r *Relay) competitionsLiveSince() time.Time {
+	return r.clock.Now().Add(-r.ret[domain.PeriodCompetition])
 }
 
 func (r *Relay) removeUser(ctx context.Context, userID uuid.UUID) error {
@@ -261,6 +286,17 @@ func (r *Relay) removeUser(ctx context.Context, userID uuid.UUID) error {
 			return err
 		}
 		changed = append(changed, b)
+	}
+	entries, err := r.rebuilder.comps.UserEntries(ctx, userID, r.competitionsLiveSince())
+	if err != nil {
+		return err
+	}
+	for i := range entries {
+		cb := domain.GameBoard(entries[i].Competition.GameID, entries[i].Competition.Period())
+		if err := r.store.Remove(ctx, cb, userID, nil); err != nil {
+			return err
+		}
+		changed = append(changed, cb)
 	}
 	r.log.InfoContext(ctx, "removed suspended user from leaderboards", "affected_user_id", userID.String(), "boards", len(changed))
 	return r.store.Publish(ctx, changed)
@@ -300,6 +336,20 @@ func (r *Relay) restoreUser(ctx context.Context, userID uuid.UUID) error {
 				ExpireAt: exp, GameID: g.ID, LowerIsBetter: lower,
 				Contribution: domain.GamePoints(v, g.GlobalWeight, g.MaxScore, lower)})
 		}
+	}
+	entries, err := r.rebuilder.comps.UserEntries(ctx, userID, r.competitionsLiveSince())
+	if err != nil {
+		return err
+	}
+	for i := range entries {
+		c, st := &entries[i].Competition, &entries[i].Stats
+		g, ok := byID[c.GameID]
+		if !ok || c.StartsAt.After(now) {
+			continue
+		}
+		v, at := st.LeaderboardValue(g.ScoringStrategy)
+		updates = append(updates, domain.BoardUpdate{Board: domain.CompetitionBoard(c, g), UserID: userID, Value: v,
+			AchievedAt: at, ExpireAt: r.ret.ExpireAt(c.Period()), LowerIsBetter: g.LowerIsBetter()})
 	}
 	if err := r.store.Apply(ctx, updates); err != nil {
 		return err

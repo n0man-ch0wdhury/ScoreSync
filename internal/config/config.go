@@ -103,6 +103,7 @@ type LeaderboardConfig struct {
 	RetentionDay  time.Duration
 	RetentionWeek time.Duration
 	RetentionMon  time.Duration
+	RetentionComp time.Duration
 }
 
 type OutboxConfig struct {
@@ -226,6 +227,7 @@ func Load(requireAuth bool) (*Config, error) {
 		RetentionDay:  r.dur("RETENTION_DAILY", 7*24*time.Hour),
 		RetentionWeek: r.dur("RETENTION_WEEKLY", 28*24*time.Hour),
 		RetentionMon:  r.dur("RETENTION_MONTHLY", 90*24*time.Hour),
+		RetentionComp: r.dur("RETENTION_COMPETITION", 30*24*time.Hour),
 	}
 
 	c.Outbox = OutboxConfig{

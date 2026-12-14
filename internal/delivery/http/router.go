@@ -25,6 +25,7 @@ type Services struct {
 	Leaderboards *application.LeaderboardService
 	Reports      *application.ReportService
 	Admin        *application.AdminService
+	Competitions *application.CompetitionService
 }
 
 // Config holds delivery-level settings.

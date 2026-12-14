@@ -23,6 +23,7 @@ var ErrBusy = errors.New("board rebuild already in progress")
 
 // Rebuilder regenerates Redis boards from PostgreSQL.
 type Rebuilder struct {
+	comps   application.CompetitionRepository
 	source  application.BoardSource
 	store   application.LeaderboardStore
 	outbox  application.OutboxRepository
@@ -36,9 +37,9 @@ type Rebuilder struct {
 }
 
 func NewRebuilder(source application.BoardSource, store application.LeaderboardStore, outbox application.OutboxRepository,
-	games application.GameRepository, locker application.Locker, cal domain.Calendar, ret domain.Retention,
-	clock application.Clock, log *slog.Logger, metrics *observability.Metrics) *Rebuilder {
-	return &Rebuilder{source: source, store: store, outbox: outbox, games: games, locker: locker,
+	games application.GameRepository, comps application.CompetitionRepository, locker application.Locker, cal domain.Calendar,
+	ret domain.Retention, clock application.Clock, log *slog.Logger, metrics *observability.Metrics) *Rebuilder {
+	return &Rebuilder{comps: comps, source: source, store: store, outbox: outbox, games: games, locker: locker,
 		cal: cal, ret: ret, clock: clock, log: log, metrics: metrics}
 }
 
@@ -96,13 +97,20 @@ func (r *Rebuilder) replay(ctx context.Context, b domain.Board, t0 time.Time) (i
 		if err != nil {
 			return count, err
 		}
-		var updates []domain.BoardUpdate
+		decoded := make([]*domain.ScoreRecorded, 0, len(events))
 		for _, ev := range events {
 			after = ev.ID
 			var sr domain.ScoreRecorded
 			if err := json.Unmarshal(ev.Payload, &sr); err != nil {
 				continue // poison events are dead-lettered by the relay
 			}
+			decoded = append(decoded, &sr)
+		}
+		if err := r.RestrictCompetitions(ctx, decoded); err != nil {
+			return count, err
+		}
+		var updates []domain.BoardUpdate
+		for _, sr := range decoded {
 			ups, err := sr.BoardUpdates(r.cal, r.ret)
 			if err != nil {
 				continue
@@ -165,7 +173,65 @@ func (r *Rebuilder) LiveBoards(ctx context.Context, scope domain.RebuildScope, g
 			boards = append(boards, domain.BoardFor(&games[i], p))
 		}
 	}
+	// Competition boards of those games that have started and whose keys
+	// have not expired yet.
+	if len(games) > 0 {
+		comps, err := r.comps.EndingAfter(ctx, now.Add(-r.ret[domain.PeriodCompetition]))
+		if err != nil {
+			return nil, err
+		}
+		byID := make(map[uuid.UUID]*domain.Game, len(games))
+		for i := range games {
+			byID[games[i].ID] = &games[i]
+		}
+		for i := range comps {
+			if g, ok := byID[comps[i].GameID]; ok && !comps[i].StartsAt.After(now) {
+				boards = append(boards, domain.CompetitionBoard(&comps[i], g))
+			}
+		}
+	}
 	return boards, nil
+}
+
+// RebuildCompetition rebuilds one competition board (after creation or a
+// window change). Scheduled competitions get an empty board, which is a no-op.
+func (r *Rebuilder) RebuildCompetition(ctx context.Context, id uuid.UUID) error {
+	c, err := r.comps.GetByID(ctx, id)
+	if domain.IsCode(err, domain.CodeNotFound) {
+		return nil // deleted since the request was queued
+	}
+	if err != nil {
+		return err
+	}
+	g, err := r.games.GetByID(ctx, c.GameID)
+	if err != nil {
+		return err
+	}
+	if err := r.Rebuild(ctx, domain.CompetitionBoard(c, g)); err != nil && !errors.Is(err, ErrBusy) {
+		return err
+	}
+	return nil
+}
+
+// RestrictCompetitions drops competition values from events whose
+// competition was deleted or no longer contains the submission, and
+// refreshes window bounds (one query for the whole batch).
+func (r *Rebuilder) RestrictCompetitions(ctx context.Context, events []*domain.ScoreRecorded) error {
+	var ids []uuid.UUID
+	for _, e := range events {
+		ids = append(ids, e.CompetitionIDs()...)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	current, err := r.comps.GetMany(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, e := range events {
+		e.RestrictCompetitions(current)
+	}
+	return nil
 }
 
 // RebuildScope rebuilds every live board in scope. Boards already being
