@@ -244,14 +244,18 @@ func toReportDTO(rep *application.Report) reportDTO {
 	d := reportDTO{
 		Scope: "global", PeriodType: rep.PeriodType, PeriodKey: rep.PeriodKey,
 		PeriodStart: rep.Start, PeriodEnd: rep.End, PreviousStart: rep.PreviousStart, PreviousEnd: rep.PreviousEnd,
-		GeneratedAt:    rep.GeneratedAt,
-		ScoreSemantics: "global points: sum over games of floor(value * global_weight * 100 / max_score)",
-		Rows:           make([]reportRowDTO, len(rep.Rows)),
+		GeneratedAt: rep.GeneratedAt,
+		ScoreSemantics: "global points: sum over games of floor(value * global_weight * 100 / max_score); " +
+			"lower-is-better games use (max_score - value) in place of value",
+		Rows: make([]reportRowDTO, len(rep.Rows)),
 	}
 	if rep.Game != nil {
 		d.Scope = "game"
 		d.Game = &gameRefDTO{ID: rep.Game.ID, Slug: rep.Game.Slug, Name: rep.Game.Name}
 		d.ScoreSemantics = "game value (" + string(rep.Game.ScoringStrategy) + " strategy)"
+		if rep.Game.LowerIsBetter() {
+			d.ScoreSemantics += ", lower is better"
+		}
 	}
 	for i := range rep.Rows {
 		row := &rep.Rows[i]

@@ -53,6 +53,7 @@ type gameDTO struct {
 	Name            string    `json:"name"`
 	Description     string    `json:"description"`
 	ScoringStrategy string    `json:"scoring_strategy"`
+	SortOrder       string    `json:"sort_order"`
 	MaxScore        int64     `json:"max_score"`
 	GlobalWeight    int       `json:"global_weight"`
 	Status          string    `json:"status"`
@@ -62,7 +63,7 @@ type gameDTO struct {
 
 func toGameDTO(g *domain.Game) gameDTO {
 	return gameDTO{ID: g.ID, Slug: g.Slug, Name: g.Name, Description: g.Description,
-		ScoringStrategy: string(g.ScoringStrategy), MaxScore: g.MaxScore, GlobalWeight: g.GlobalWeight,
+		ScoringStrategy: string(g.ScoringStrategy), SortOrder: string(g.SortOrder), MaxScore: g.MaxScore, GlobalWeight: g.GlobalWeight,
 		Status: string(g.Status), CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt}
 }
 

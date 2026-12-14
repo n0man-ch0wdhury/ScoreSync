@@ -197,6 +197,7 @@ type createGameRequest struct {
 	Name            string `json:"name"`
 	Description     string `json:"description"`
 	ScoringStrategy string `json:"scoring_strategy"`
+	SortOrder       string `json:"sort_order"`
 	MaxScore        int64  `json:"max_score"`
 	GlobalWeight    *int   `json:"global_weight"`
 }
@@ -208,7 +209,8 @@ func (s *Server) createGame(w http.ResponseWriter, r *http.Request) {
 	}
 	g, err := s.svc.Games.Create(r.Context(), middleware.PrincipalFrom(r.Context()), domain.NewGameInput{
 		Slug: req.Slug, Name: req.Name, Description: req.Description,
-		ScoringStrategy: domain.ScoringStrategy(req.ScoringStrategy), MaxScore: req.MaxScore, GlobalWeight: req.GlobalWeight,
+		ScoringStrategy: domain.ScoringStrategy(req.ScoringStrategy), SortOrder: domain.SortOrder(req.SortOrder),
+		MaxScore: req.MaxScore, GlobalWeight: req.GlobalWeight,
 	})
 	if err != nil {
 		s.handlerError(w, r, err)
