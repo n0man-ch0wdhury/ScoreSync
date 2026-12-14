@@ -19,7 +19,7 @@ x-app: &app
   environment:
     DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
     REDIS_ADDR: redis:6379
-    TRUSTED_PROXIES: 172.28.0.0/16
+    TRUSTED_PROXIES: ${BACKEND_SUBNET:-172.31.240.0/24}
   networks: [backend]
   read_only: true
   cap_drop: [ALL]
@@ -181,7 +181,7 @@ networks:
   backend:
     ipam:
       config:
-        - subnet: 172.28.0.0/16
+        - subnet: ${BACKEND_SUBNET:-172.31.240.0/24}
 
 volumes:
   pgdata:
