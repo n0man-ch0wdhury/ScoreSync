@@ -144,22 +144,25 @@ func (r *Rebuilder) LiveBoards(ctx context.Context, scope domain.RebuildScope, g
 			boards = append(boards, domain.GlobalBoard(p))
 		}
 	}
-	var gameIDs []uuid.UUID
+	// Game boards carry their sort order so readers (the reconciler) decode
+	// stored rank values correctly.
+	var games []domain.Game
 	switch scope {
 	case domain.RebuildAll:
-		games, err := r.games.ListAll(ctx)
+		var err error
+		if games, err = r.games.ListAll(ctx); err != nil {
+			return nil, err
+		}
+	case domain.RebuildGame:
+		g, err := r.games.GetByID(ctx, gameID)
 		if err != nil {
 			return nil, err
 		}
-		for _, g := range games {
-			gameIDs = append(gameIDs, g.ID)
-		}
-	case domain.RebuildGame:
-		gameIDs = []uuid.UUID{gameID}
+		games = []domain.Game{*g}
 	}
-	for _, id := range gameIDs {
+	for i := range games {
 		for _, p := range periods {
-			boards = append(boards, domain.GameBoard(id, p))
+			boards = append(boards, domain.BoardFor(&games[i], p))
 		}
 	}
 	return boards, nil

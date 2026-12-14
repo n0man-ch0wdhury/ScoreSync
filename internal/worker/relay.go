@@ -292,10 +292,13 @@ func (r *Relay) restoreUser(ctx context.Context, userID uuid.UUID) error {
 			continue // board already expired; do not recreate it
 		}
 		v, at := st.LeaderboardValue(g.ScoringStrategy)
-		updates = append(updates, domain.BoardUpdate{Board: domain.GameBoard(g.ID, p), UserID: userID, Value: v, AchievedAt: at, ExpireAt: exp})
+		lower := g.LowerIsBetter()
+		updates = append(updates, domain.BoardUpdate{Board: domain.BoardFor(g, p), UserID: userID, Value: v, AchievedAt: at,
+			ExpireAt: exp, LowerIsBetter: lower})
 		if g.InGlobalRanking() {
 			updates = append(updates, domain.BoardUpdate{Board: domain.GlobalBoard(p), UserID: userID, Value: v, AchievedAt: at,
-				ExpireAt: exp, GameID: g.ID, Contribution: domain.Contribution(v, g.GlobalWeight, g.MaxScore)})
+				ExpireAt: exp, GameID: g.ID, LowerIsBetter: lower,
+				Contribution: domain.GamePoints(v, g.GlobalWeight, g.MaxScore, lower)})
 		}
 	}
 	if err := r.store.Apply(ctx, updates); err != nil {
