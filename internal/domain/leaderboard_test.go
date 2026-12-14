@@ -212,3 +212,55 @@ func BenchmarkPeriodAtWeekly(b *testing.B) {
 		_ = cal.PeriodAt(PeriodWeekly, t)
 	}
 }
+
+func TestRankValueAndGamePoints(t *testing.T) {
+	if RankValue(500, false) != 500 || RankValue(500, true) != -500 || RankValue(RankValue(42, true), true) != 42 {
+		t.Fatal("RankValue must negate lower-is-better values and be its own inverse")
+	}
+	tests := []struct {
+		name  string
+		value int64
+		lower bool
+		want  int64
+	}{
+		{"higher-is-better unchanged", 250, false, 2_500},
+		{"lower: perfect zero earns full points", 0, true, 10_000},
+		{"lower: a quarter of max earns 3/4", 250, true, 7_500},
+		{"lower: max earns nothing", 1000, true, 0},
+	}
+	for _, tt := range tests {
+		if got := GamePoints(tt.value, 100, 1000, tt.lower); got != tt.want {
+			t.Errorf("%s: got %d want %d", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestLowerIsBetterBoardUpdates(t *testing.T) {
+	cal := NewCalendar(time.UTC)
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	g := &Game{ID: uuid.New(), ScoringStrategy: StrategyBest, SortOrder: SortLowerFirst, MaxScore: 1000, GlobalWeight: 100}
+	sub := &Submission{ID: uuid.New(), UserID: uuid.New(), GameID: g.ID, Score: 250, SubmittedAt: at}
+	stats := []Stats{{PeriodType: PeriodAll, PeriodStart: AllTimeStart, BestScore: 250, BestAchievedAt: at}}
+	ev := NewScoreRecorded(sub, g, stats, cal)
+	ups, err := ev.BoardUpdates(cal, DefaultRetention())
+	if err != nil || len(ups) != 2 {
+		t.Fatalf("updates: %v %v", ups, err)
+	}
+	for _, u := range ups {
+		if !u.LowerIsBetter || u.Value != 250 {
+			t.Fatalf("update must carry direction and the real value: %+v", u)
+		}
+	}
+	if !ups[0].Board.LowerIsBetter || ups[1].Board.LowerIsBetter {
+		t.Fatal("game board is lower-is-better; global board is always points")
+	}
+	if ups[1].Contribution != 7_500 {
+		t.Fatalf("contribution %d want 7500", ups[1].Contribution)
+	}
+
+	// v1 events have no sort_order and must keep higher-is-better semantics.
+	ev.SortOrder = ""
+	if ups, _ := ev.BoardUpdates(cal, DefaultRetention()); ups[0].LowerIsBetter || ups[1].Contribution != 2_500 {
+		t.Fatal("legacy events must default to higher-is-better")
+	}
+}

@@ -21,6 +21,19 @@ const (
 // Valid reports whether s is a known strategy.
 func (s ScoringStrategy) Valid() bool { return s == StrategyBest || s == StrategyCumulative }
 
+// SortOrder decides which direction ranks first.
+type SortOrder string
+
+const (
+	// SortHigherFirst ranks the highest value first (points; default).
+	SortHigherFirst SortOrder = "desc"
+	// SortLowerFirst ranks the lowest value first (times, strokes, moves).
+	SortLowerFirst SortOrder = "asc"
+)
+
+// Valid reports whether o is a known sort order.
+func (o SortOrder) Valid() bool { return o == SortHigherFirst || o == SortLowerFirst }
+
 // GameStatus controls whether a game accepts submissions.
 type GameStatus string
 
@@ -51,6 +64,7 @@ type Game struct {
 	Name            string
 	Description     string
 	ScoringStrategy ScoringStrategy
+	SortOrder       SortOrder
 	MaxScore        int64
 	GlobalWeight    int
 	Status          GameStatus
@@ -58,6 +72,9 @@ type Game struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
+
+// LowerIsBetter reports whether the lowest value ranks first.
+func (g *Game) LowerIsBetter() bool { return g.SortOrder == SortLowerFirst }
 
 // AcceptsSubmissions reports whether new scores may be recorded.
 func (g *Game) AcceptsSubmissions() bool { return g.Status == GameActive }
@@ -82,6 +99,7 @@ type NewGameInput struct {
 	Name            string
 	Description     string
 	ScoringStrategy ScoringStrategy
+	SortOrder       SortOrder
 	MaxScore        int64
 	GlobalWeight    *int
 }
@@ -93,6 +111,11 @@ func (in *NewGameInput) Validate() error {
 	v.Add("name", validateGameName(in.Name))
 	v.Add("description", validateDescription(in.Description))
 	v.Check(in.ScoringStrategy.Valid(), "scoring_strategy", "must be 'best' or 'cumulative'")
+	v.Check(in.SortOrder.Valid(), "sort_order", "must be 'desc' (higher is better) or 'asc' (lower is better)")
+	// A cumulative total where lower is better has no sensible meaning: every
+	// extra submission would make the player worse.
+	v.Check(in.SortOrder != SortLowerFirst || in.ScoringStrategy == StrategyBest, "sort_order",
+		"lower-is-better games must use the 'best' scoring strategy")
 	v.Check(in.MaxScore > 0 && in.MaxScore <= MaxGameMaxScore, "max_score", "must be between 1 and 1000000000000")
 	if in.GlobalWeight != nil {
 		v.Check(*in.GlobalWeight >= 0 && *in.GlobalWeight <= MaxGlobalWeight, "global_weight", "must be between 0 and 1000")
@@ -100,8 +123,8 @@ func (in *NewGameInput) Validate() error {
 	return v.Err()
 }
 
-// GameUpdate is a partial update. Scoring strategy and max score are
-// deliberately immutable: changing them would silently rewrite history.
+// GameUpdate is a partial update. Scoring strategy, sort order and max score
+// are deliberately immutable: changing them would silently rewrite history.
 type GameUpdate struct {
 	Name         *string
 	Description  *string

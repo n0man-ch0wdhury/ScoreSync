@@ -36,6 +36,7 @@ type ScoreRecorded struct {
 	Score        int64           `json:"score"`
 	SubmittedAt  time.Time       `json:"submitted_at"`
 	Strategy     ScoringStrategy `json:"strategy"`
+	SortOrder    SortOrder       `json:"sort_order,omitempty"` // empty in v1 events = desc
 	MaxScore     int64           `json:"max_score"`
 	GlobalWeight int             `json:"global_weight"`
 	Periods      []PeriodValue   `json:"periods"`
@@ -51,6 +52,7 @@ func NewScoreRecorded(sub *Submission, game *Game, stats []Stats, cal Calendar) 
 		Score:        sub.Score,
 		SubmittedAt:  sub.SubmittedAt,
 		Strategy:     game.ScoringStrategy,
+		SortOrder:    game.SortOrder,
 		MaxScore:     game.MaxScore,
 		GlobalWeight: game.GlobalWeight,
 		Periods:      make([]PeriodValue, 0, len(stats)),
@@ -92,6 +94,7 @@ func (e *ScoreRecorded) BoardUpdates(cal Calendar, ret Retention) ([]BoardUpdate
 	if e.UserID == uuid.Nil || e.GameID == uuid.Nil {
 		return nil, fmt.Errorf("score.recorded: missing ids")
 	}
+	lower := e.SortOrder == SortLowerFirst
 	out := make([]BoardUpdate, 0, 2*len(e.Periods))
 	for _, pv := range e.Periods {
 		p, err := cal.ParseKey(pv.Type, pv.Key)
@@ -100,16 +103,18 @@ func (e *ScoreRecorded) BoardUpdates(cal Calendar, ret Retention) ([]BoardUpdate
 		}
 		value := max(0, min(pv.Value, MaxExactScore))
 		exp := ret.ExpireAt(p)
+		gb := GameBoard(e.GameID, p)
+		gb.LowerIsBetter = lower
 		out = append(out, BoardUpdate{
-			Board: GameBoard(e.GameID, p), UserID: e.UserID,
+			Board: gb, UserID: e.UserID, LowerIsBetter: lower,
 			Value: value, AchievedAt: pv.AchievedAt, ExpireAt: exp,
 		})
 		if e.GlobalWeight > 0 {
 			out = append(out, BoardUpdate{
-				Board: GlobalBoard(p), UserID: e.UserID,
+				Board: GlobalBoard(p), UserID: e.UserID, LowerIsBetter: lower,
 				Value: value, AchievedAt: pv.AchievedAt, ExpireAt: exp,
 				GameID:       e.GameID,
-				Contribution: Contribution(value, e.GlobalWeight, e.MaxScore),
+				Contribution: GamePoints(value, e.GlobalWeight, e.MaxScore, lower),
 			})
 		}
 	}

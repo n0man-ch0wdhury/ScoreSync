@@ -78,8 +78,8 @@ func TestNewGameInputCollectsAllErrors(t *testing.T) {
 	in := NewGameInput{Slug: "Bad Slug", Name: "", ScoringStrategy: "median", MaxScore: 0, GlobalWeight: &w}
 	err := in.Validate()
 	var de *Error
-	if !asError(err, &de) || len(de.Fields) != 5 {
-		t.Fatalf("expected 5 field errors, got %v", err)
+	if !asError(err, &de) || len(de.Fields) != 6 {
+		t.Fatalf("expected 6 field errors (incl. missing sort_order), got %v", err)
 	}
 }
 
@@ -129,4 +129,21 @@ func TestIdempotencyKeyAndRequestHash(t *testing.T) {
 
 func asError(err error, target **Error) bool {
 	return errors.As(err, target)
+}
+
+func TestSortOrderValidation(t *testing.T) {
+	ok := NewGameInput{Slug: "speed-run", Name: "Speed Run", ScoringStrategy: StrategyBest, SortOrder: SortLowerFirst, MaxScore: 600_000}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("lower-is-better best game rejected: %v", err)
+	}
+	bad := ok
+	bad.ScoringStrategy = StrategyCumulative
+	if err := bad.Validate(); !IsCode(err, CodeValidation) {
+		t.Fatal("lower-is-better cumulative game must be rejected")
+	}
+	bad = ok
+	bad.SortOrder = "sideways"
+	if err := bad.Validate(); !IsCode(err, CodeValidation) {
+		t.Fatal("unknown sort order accepted")
+	}
 }

@@ -24,14 +24,36 @@ type Board struct {
 	Scope  Scope
 	GameID uuid.UUID // uuid.Nil for global boards
 	Period Period
+	// LowerIsBetter marks a lower-is-better game board. It does not change
+	// the board's identity (String, Redis key); it tells readers that stored
+	// rank values are negated game values. Global boards are always points.
+	LowerIsBetter bool
 }
 
 // GlobalBoard returns the global board for a period.
 func GlobalBoard(p Period) Board { return Board{Scope: ScopeGlobal, Period: p} }
 
-// GameBoard returns a game's board for a period.
+// GameBoard returns a game's board for a period. Use BoardFor when scores
+// will be read, so lower-is-better values are decoded correctly.
 func GameBoard(gameID uuid.UUID, p Period) Board {
 	return Board{Scope: ScopeGame, GameID: gameID, Period: p}
+}
+
+// BoardFor returns a game's board for a period, carrying its sort order.
+func BoardFor(g *Game, p Period) Board {
+	b := GameBoard(g.ID, p)
+	b.LowerIsBetter = g.LowerIsBetter()
+	return b
+}
+
+// RankValue maps a game value onto the "higher ranks first" axis used by
+// Redis and SQL: lower-is-better values are negated. Applying it twice
+// returns the original value.
+func RankValue(value int64, lowerIsBetter bool) int64 {
+	if lowerIsBetter {
+		return -value
+	}
+	return value
 }
 
 // String is a stable, human-readable board identifier
@@ -128,6 +150,18 @@ func Contribution(value int64, weight int, maxScore int64) int64 {
 	return n.Int64()
 }
 
+// GamePoints converts a game value into global points, honouring the
+// game's direction. For lower-is-better games the distance below max_score
+// is what earns points, so a perfect 0 is worth the full weight×100:
+//
+//	floor((maxScore − value) × weight × 100 / maxScore)
+func GamePoints(value int64, weight int, maxScore int64, lowerIsBetter bool) int64 {
+	if lowerIsBetter {
+		value = max(maxScore-value, 0)
+	}
+	return Contribution(value, weight, maxScore)
+}
+
 // Percentile is the share of players ranked at or below the user, in percent,
 // rounded to two decimals: 100 × (N − rank + 1) / N. Rank is 1-based.
 func Percentile(rank, total int64) float64 {
@@ -192,6 +226,10 @@ type BoardUpdate struct {
 	// For global boards: the game this value came from and its global points.
 	GameID       uuid.UUID
 	Contribution int64
+	// LowerIsBetter is the source game's direction. Stores rank by
+	// RankValue(Value, LowerIsBetter), so "strictly better" is always
+	// "strictly greater" in storage.
+	LowerIsBetter bool
 	// ExpireAt is when Redis may drop the board (zero = never).
 	ExpireAt time.Time
 }
