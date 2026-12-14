@@ -23,13 +23,21 @@ info:
   license:
     name: MIT
 servers:
-  - url: http://localhost:8080
-    description: Local API (also reachable through NGINX on port 80)
+  - url: /
+    description: The host serving this document (Swagger UI at /docs)
 tags:
   - name: Auth
   - name: Users
   - name: Games
   - name: Scores
+  - name: Competitions
+    description: |
+      Ad-hoc competitions rank one game over a custom window
+      `[starts_at, ends_at)` (server receive time). Every submission to the
+      game inside the window counts automatically; the game's scoring
+      strategy and sort order apply. Windows may be in the past
+      (retroactive competitions are backfilled from submission history),
+      span 1 minute to 366 days, and can be edited (entries are recomputed).
   - name: Leaderboards
   - name: Reports
   - name: Admin
@@ -38,6 +46,18 @@ tags:
 security: []
 
 paths:
+  /docs:
+    get:
+      tags: [Operations]
+      summary: Swagger UI for this specification (disable with DOCS_ENABLED=false)
+      responses:
+        "200": { description: HTML page, content: { text/html: { schema: { type: string } } } }
+  /openapi.yaml:
+    get:
+      tags: [Operations]
+      summary: This OpenAPI document
+      responses:
+        "200": { description: OpenAPI 3.1 YAML, content: { application/yaml: { schema: { type: string } } } }
   /health:
     get:
       tags: [Operations]
@@ -309,8 +329,113 @@ paths:
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/ListLimit"
       responses:
-        "200": { description: Submissions, newest first }
+        "200": { description: "Submissions, newest first" }
         "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/competitions:
+    get:
+      tags: [Competitions]
+      summary: List competitions
+      parameters:
+        - $ref: "#/components/parameters/GameIdQuery"
+        - { name: state, in: query, schema: { type: string, enum: [scheduled, live, ended] } }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/ListLimit"
+      responses:
+        "200":
+          description: Page of competitions, newest window first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Competition" } }
+                  next_cursor: { type: string }
+    post:
+      tags: [Competitions]
+      summary: Create a competition (ADMIN)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateCompetitionRequest" }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Competition" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Game not found }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /api/v1/competitions/{id}:
+    parameters: [{ $ref: "#/components/parameters/IdPath" }]
+    get:
+      tags: [Competitions]
+      summary: Get a competition
+      responses:
+        "200": { description: Competition, content: { application/json: { schema: { $ref: "#/components/schemas/Competition" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Competitions]
+      summary: Update a competition (ADMIN)
+      description: Changing the window recomputes every entry from submission history and rebuilds the board.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, maxLength: 100 }
+                description: { type: string, maxLength: 2000 }
+                starts_at: { type: string, format: date-time }
+                ends_at: { type: string, format: date-time }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Competition" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [Competitions]
+      summary: Delete a competition, its entries and its board (ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/leaderboards/competitions/{id}:
+    get:
+      tags: [Competitions, Leaderboards]
+      summary: Competition leaderboard
+      description: Live from Redis; once an ended competition's keys expire, final standings are served from PostgreSQL (`source=archive`).
+      parameters: [{ $ref: "#/components/parameters/IdPath" }, { $ref: "#/components/parameters/Offset" }, { $ref: "#/components/parameters/PageLimit" }]
+      responses:
+        "200": { description: Page, content: { application/json: { schema: { $ref: "#/components/schemas/LeaderboardPage" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/leaderboards/competitions/{id}/me:
+    get:
+      tags: [Competitions, Leaderboards]
+      summary: Caller's rank in a competition
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: Standing, content: { application/json: { schema: { $ref: "#/components/schemas/Standing" } } } }
+        "404": { description: Caller has no entry in this competition }
+  /api/v1/leaderboards/competitions/{id}/around-me:
+    get:
+      tags: [Competitions, Leaderboards]
+      summary: Players surrounding the caller in a competition
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdPath" }, { $ref: "#/components/parameters/Radius" }]
+      responses:
+        "200": { description: Standing with neighbours, content: { application/json: { schema: { $ref: "#/components/schemas/Standing" } } } }
+  /api/v1/leaderboards/competitions/{id}/stream:
+    get:
+      tags: [Competitions, Leaderboards]
+      summary: Server-sent events with the live top N of a competition
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: text/event-stream }
 
   /api/v1/leaderboards/global:
     get:
@@ -441,12 +566,28 @@ paths:
       parameters: [{ $ref: "#/components/parameters/IdPath" }, { $ref: "#/components/parameters/ReportPeriod" }, { $ref: "#/components/parameters/Date" }, { $ref: "#/components/parameters/From" }, { $ref: "#/components/parameters/To" }, { $ref: "#/components/parameters/ReportLimit" }]
       responses:
         "200": { description: Report, content: { application/json: { schema: { $ref: "#/components/schemas/Report" } } } }
+  /api/v1/reports/competitions/{id}/top-players:
+    get:
+      tags: [Reports, Competitions]
+      summary: Competition standings report (ADMIN)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdPath" }, { $ref: "#/components/parameters/ReportLimit" }]
+      responses:
+        "200": { description: Report, content: { application/json: { schema: { $ref: "#/components/schemas/Report" } } } }
   /api/v1/reports/export/csv:
     get:
       tags: [Reports]
       summary: Export a top players report as CSV (ADMIN)
+      description: Pass `competition_id` to export a competition's standings instead of a calendar window.
       security: [{ bearerAuth: [] }]
-      parameters: [{ $ref: "#/components/parameters/ReportPeriod" }, { $ref: "#/components/parameters/Date" }, { $ref: "#/components/parameters/From" }, { $ref: "#/components/parameters/To" }, { $ref: "#/components/parameters/GameIdQuery" }, { $ref: "#/components/parameters/ReportLimit" }]
+      parameters:
+        - $ref: "#/components/parameters/ReportPeriod"
+        - $ref: "#/components/parameters/Date"
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - $ref: "#/components/parameters/GameIdQuery"
+        - { name: competition_id, in: query, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/ReportLimit"
       responses:
         "200": { description: CSV file, content: { text/csv: { schema: { type: string } } } }
 
@@ -481,7 +622,7 @@ paths:
                 status: { type: string, enum: [active, suspended] }
       responses:
         "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
-        "403": { description: Not an admin, or attempting to change own role/status }
+        "403": { description: "Not an admin, or attempting to change own role/status" }
   /api/v1/admin/leaderboards/rebuild:
     post:
       tags: [Admin]
@@ -496,8 +637,9 @@ paths:
               required: [scope]
               additionalProperties: false
               properties:
-                scope: { type: string, enum: [all, global, game] }
+                scope: { type: string, enum: [all, global, game, competition] }
                 game_id: { type: string, format: uuid }
+                competition_id: { type: string, format: uuid }
       responses:
         "202": { description: Rebuild queued }
   /api/v1/admin/outbox:
@@ -660,12 +802,53 @@ components:
             total: { type: integer }
             percentile: { type: number }
         replayed: { type: boolean }
+        competitions:
+          type: array
+          description: Live competitions this submission counted toward.
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              slug: { type: string }
+              name: { type: string }
+              ends_at: { type: string, format: date-time }
+    CreateCompetitionRequest:
+      type: object
+      required: [game_id, slug, name, starts_at, ends_at]
+      additionalProperties: false
+      properties:
+        game_id: { type: string, format: uuid }
+        slug: { type: string, minLength: 3, maxLength: 64, pattern: "^[a-z0-9-]+$" }
+        name: { type: string, maxLength: 100 }
+        description: { type: string, maxLength: 2000 }
+        starts_at: { type: string, format: date-time, description: "Inclusive, RFC 3339." }
+        ends_at: { type: string, format: date-time, description: "Exclusive; 1 minute to 366 days after starts_at." }
+    Competition:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        game:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            slug: { type: string }
+            name: { type: string }
+            scoring_strategy: { type: string, enum: [best, cumulative] }
+            sort_order: { type: string, enum: [desc, asc] }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        state: { type: string, enum: [scheduled, live, ended] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     Board:
       type: object
       properties:
         scope: { type: string, enum: [global, game] }
         game_id: { type: string, format: uuid }
-        period: { type: string, enum: [all, daily, weekly, monthly] }
+        period: { type: string, enum: [all, daily, weekly, monthly, competition] }
         period_key: { type: string, examples: [all, "2026-12-14", "2026-W51", "2026-12"] }
         start: { type: string, format: date-time }
         end: { type: string, format: date-time }
@@ -702,13 +885,14 @@ components:
     Report:
       type: object
       properties:
-        scope: { type: string, enum: [global, game] }
-        period_type: { type: string, enum: [daily, weekly, monthly, custom] }
+        scope: { type: string, enum: [global, game, competition] }
+        competition: { type: object, properties: { id: { type: string }, slug: { type: string }, name: { type: string } } }
+        period_type: { type: string, enum: [daily, weekly, monthly, custom, competition] }
         period_key: { type: string }
         period_start: { type: string, format: date-time }
         period_end: { type: string, format: date-time }
-        previous_period_start: { type: string, format: date-time }
-        previous_period_end: { type: string, format: date-time }
+        previous_period_start: { type: string, format: date-time, description: Omitted for competitions. }
+        previous_period_end: { type: string, format: date-time, description: Omitted for competitions. }
         generated_at: { type: string, format: date-time }
         rows:
           type: array
