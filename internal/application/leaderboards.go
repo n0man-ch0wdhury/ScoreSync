@@ -75,10 +75,11 @@ func (s *LeaderboardService) ResolveBoard(ctx context.Context, q BoardQuery) (do
 	if q.GameID == uuid.Nil {
 		return domain.GlobalBoard(p), nil
 	}
-	if _, err := s.games.GetByID(ctx, q.GameID); err != nil {
+	g, err := s.games.GetByID(ctx, q.GameID)
+	if err != nil {
 		return domain.Board{}, err
 	}
-	return domain.GameBoard(q.GameID, p), nil
+	return domain.BoardFor(g, p), nil
 }
 
 // Page returns one page of a board.
@@ -154,7 +155,7 @@ func (s *LeaderboardService) Summary(ctx context.Context, p *Principal) (*Summar
 	boards := make([]domain.Board, 0, len(played)+1)
 	boards = append(boards, domain.GlobalBoard(s.cal.AllTime()))
 	for _, ug := range played {
-		boards = append(boards, domain.GameBoard(ug.Game.ID, s.cal.AllTime()))
+		boards = append(boards, domain.BoardFor(&ug.Game, s.cal.AllTime()))
 	}
 	standings, err := s.board.Standings(ctx, boards, p.UserID)
 	if err != nil {

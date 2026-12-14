@@ -16,25 +16,25 @@ type GameRepo struct{ db *DB }
 
 func NewGameRepo(db *DB) *GameRepo { return &GameRepo{db: db} }
 
-const gameColumns = `id, slug, name, description, scoring_strategy, max_score, global_weight, status, created_by, created_at, updated_at`
+const gameColumns = `id, slug, name, description, scoring_strategy, sort_order, max_score, global_weight, status, created_by, created_at, updated_at`
 
 func scanGame(row pgx.Row) (*domain.Game, error) {
 	var g domain.Game
-	var strategy, status string
-	err := row.Scan(&g.ID, &g.Slug, &g.Name, &g.Description, &strategy, &g.MaxScore, &g.GlobalWeight, &status,
+	var strategy, order, status string
+	err := row.Scan(&g.ID, &g.Slug, &g.Name, &g.Description, &strategy, &order, &g.MaxScore, &g.GlobalWeight, &status,
 		&g.CreatedBy, &g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
-	g.ScoringStrategy, g.Status = domain.ScoringStrategy(strategy), domain.GameStatus(status)
+	g.ScoringStrategy, g.SortOrder, g.Status = domain.ScoringStrategy(strategy), domain.SortOrder(order), domain.GameStatus(status)
 	return &g, nil
 }
 
 func (r *GameRepo) Create(ctx context.Context, g *domain.Game) error {
 	_, err := r.db.q(ctx).Exec(ctx, `-- name: CreateGame
-INSERT INTO games (id, slug, name, description, scoring_strategy, max_score, global_weight, status, created_by, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		g.ID, g.Slug, g.Name, g.Description, string(g.ScoringStrategy), g.MaxScore, g.GlobalWeight,
+INSERT INTO games (id, slug, name, description, scoring_strategy, sort_order, max_score, global_weight, status, created_by, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		g.ID, g.Slug, g.Name, g.Description, string(g.ScoringStrategy), string(g.SortOrder), g.MaxScore, g.GlobalWeight,
 		string(g.Status), g.CreatedBy, g.CreatedAt, g.UpdatedAt)
 	return mapErr("create game", err)
 }
@@ -142,7 +142,9 @@ func (r *GameRepo) Stats(ctx context.Context, id uuid.UUID) (*application.GameSt
 SELECT count(s.user_id),
        COALESCE(sum(s.submission_count), 0),
        COALESCE(avg(CASE WHEN g.scoring_strategy = 'cumulative' THEN s.total_score ELSE s.best_score END), 0)::float8,
-       COALESCE(max(CASE WHEN g.scoring_strategy = 'cumulative' THEN s.total_score ELSE s.best_score END), 0),
+       -- "Top" value is the best one: the minimum for lower-is-better games.
+       COALESCE(CASE WHEN g.sort_order = 'asc' THEN min(s.best_score)
+                     ELSE max(CASE WHEN g.scoring_strategy = 'cumulative' THEN s.total_score ELSE s.best_score END) END, 0),
        max(s.last_submitted_at)
 FROM games g
 LEFT JOIN user_game_stats s ON s.game_id = g.id AND s.period_type = 'all' AND s.period_start = '1970-01-01'

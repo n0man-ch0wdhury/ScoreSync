@@ -37,6 +37,9 @@ func (s *GameService) Create(ctx context.Context, p *Principal, in domain.NewGam
 	if in.ScoringStrategy == "" {
 		in.ScoringStrategy = domain.StrategyBest
 	}
+	if in.SortOrder == "" {
+		in.SortOrder = domain.SortHigherFirst
+	}
 	if err := in.Validate(); err != nil {
 		return nil, err
 	}
@@ -48,7 +51,7 @@ func (s *GameService) Create(ctx context.Context, p *Principal, in domain.NewGam
 	creator := p.UserID
 	g := &domain.Game{
 		ID: uuid.Must(uuid.NewV7()), Slug: in.Slug, Name: in.Name, Description: in.Description,
-		ScoringStrategy: in.ScoringStrategy, MaxScore: in.MaxScore, GlobalWeight: weight,
+		ScoringStrategy: in.ScoringStrategy, SortOrder: in.SortOrder, MaxScore: in.MaxScore, GlobalWeight: weight,
 		Status: domain.GameActive, CreatedBy: &creator, CreatedAt: now, UpdatedAt: now,
 	}
 	err := s.tx.WithinTx(ctx, func(ctx context.Context) error {

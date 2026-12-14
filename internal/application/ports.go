@@ -172,7 +172,7 @@ type ScoreRepository interface {
 	GetByIdempotencyKey(ctx context.Context, userID uuid.UUID, key string) (*domain.Submission, error)
 	// UpsertStats atomically folds the submission into every period row and
 	// returns the absolute post-update state, in the order of periods.
-	UpsertStats(ctx context.Context, s *domain.Submission, periods []domain.Period) ([]domain.Stats, error)
+	UpsertStats(ctx context.Context, s *domain.Submission, periods []domain.Period, lowerIsBetter bool) ([]domain.Stats, error)
 	GetStats(ctx context.Context, userID, gameID uuid.UUID, p domain.Period) (*domain.Stats, error)
 	UserGames(ctx context.Context, userID uuid.UUID) ([]UserGame, error)
 	// UserStatsSince lists the user's all-time rows plus timed-period rows
@@ -237,6 +237,9 @@ type SeedRow struct {
 	Value        int64
 	AchievedAt   time.Time
 	Contribution int64
+	// LowerIsBetter is the source game's direction; stores rank by
+	// domain.RankValue(Value, LowerIsBetter).
+	LowerIsBetter bool
 }
 
 // BoardBuilder writes a replacement board to temporary keys and swaps it in

@@ -14,9 +14,12 @@ import (
 
 // Shared SQL fragments. They are the single SQL definition of the ranking
 // rules and must stay equivalent to domain.Stats.LeaderboardValue,
-// domain.Contribution and the Redis member ordering:
+// domain.RankValue, domain.GamePoints and the Redis member ordering:
 //
-//	ORDER BY value DESC, achieved_at ASC, user_id DESC
+//	ORDER BY rank_value DESC, achieved_at ASC, user_id DESC
+//
+// rank_value is the game value, negated for lower-is-better games, which is
+// exactly what Redis stores as the sorted-set score.
 const (
 	// boardRows joins a stats row (alias s) with its game (g) and requires an
 	// active user; suspended users never appear on any board.
@@ -26,11 +29,18 @@ JOIN games g ON g.id = s.game_id
 JOIN users u ON u.id = s.user_id AND u.status = 'active'
 CROSS JOIN LATERAL (
     SELECT CASE WHEN g.scoring_strategy = 'cumulative' THEN s.total_score ELSE s.best_score END AS value,
-           CASE WHEN g.scoring_strategy = 'cumulative' THEN s.total_achieved_at ELSE s.best_achieved_at END AS achieved_at
+           CASE WHEN g.scoring_strategy = 'cumulative' THEN s.total_score
+                WHEN g.sort_order = 'asc' THEN -s.best_score
+                ELSE s.best_score END AS rank_value,
+           CASE WHEN g.scoring_strategy = 'cumulative' THEN s.total_achieved_at ELSE s.best_achieved_at END AS achieved_at,
+           g.sort_order = 'asc' AS lower_is_better
 ) v`
 
-	contributionExpr = `LEAST(floor(v.value::numeric * g.global_weight * 100 / g.max_score), 9007199254740991)::bigint`
+	// Global points: lower-is-better games score the distance below max_score.
+	contributionExpr = `LEAST(floor((CASE WHEN g.sort_order = 'asc' THEN GREATEST(g.max_score - v.value, 0) ELSE v.value END)::numeric
+        * g.global_weight * 100 / g.max_score), 9007199254740991)::bigint`
 
+	// rankOrder orders aggregated global rows (value = points, always higher first).
 	rankOrder = `ORDER BY value DESC, achieved_at ASC, user_id DESC`
 )
 
@@ -58,12 +68,12 @@ func (r *BoardRepo) Stream(ctx context.Context, b domain.Board, fn func(applicat
 		var err error
 		if b.Scope == domain.ScopeGlobal {
 			rows, err = tx.Query(ctx, `-- name: StreamGlobalBoard
-SELECT s.user_id, s.game_id, v.value, v.achieved_at, `+contributionExpr+boardRows+`
+SELECT s.user_id, s.game_id, v.value, v.achieved_at, v.lower_is_better, `+contributionExpr+boardRows+`
 WHERE s.period_type = $1 AND s.period_start = $2 AND g.global_weight > 0
 ORDER BY s.user_id`, pt, start)
 		} else {
 			rows, err = tx.Query(ctx, `-- name: StreamGameBoard
-SELECT s.user_id, v.value, v.achieved_at`+boardRows+`
+SELECT s.user_id, v.value, v.achieved_at, v.lower_is_better`+boardRows+`
 WHERE s.game_id = $1 AND s.period_type = $2 AND s.period_start = $3`, b.GameID, pt, start)
 		}
 		if err != nil {
@@ -73,9 +83,9 @@ WHERE s.game_id = $1 AND s.period_type = $2 AND s.period_start = $3`, b.GameID, 
 		for rows.Next() {
 			var row application.SeedRow
 			if b.Scope == domain.ScopeGlobal {
-				err = rows.Scan(&row.UserID, &row.GameID, &row.Value, &row.AchievedAt, &row.Contribution)
+				err = rows.Scan(&row.UserID, &row.GameID, &row.Value, &row.AchievedAt, &row.LowerIsBetter, &row.Contribution)
 			} else {
-				err = rows.Scan(&row.UserID, &row.Value, &row.AchievedAt)
+				err = rows.Scan(&row.UserID, &row.Value, &row.AchievedAt, &row.LowerIsBetter)
 			}
 			if err != nil {
 				return err
@@ -126,9 +136,9 @@ SELECT user_id, value, achieved_at FROM (
 ) agg `+rankOrder+` LIMIT $3`, pt, start, k)
 	} else {
 		rows, err = r.db.q(ctx).Query(ctx, `-- name: TopKGame
-SELECT s.user_id AS user_id, v.value AS value, v.achieved_at AS achieved_at`+boardRows+`
+SELECT s.user_id, v.value, v.achieved_at`+boardRows+`
 WHERE s.game_id = $1 AND s.period_type = $2 AND s.period_start = $3
-`+rankOrder+` LIMIT $4`, b.GameID, pt, start, k)
+ORDER BY v.rank_value DESC, v.achieved_at ASC, s.user_id DESC LIMIT $4`, b.GameID, pt, start, k)
 	}
 	if err != nil {
 		return nil, mapErr("top k", err)
@@ -175,7 +185,7 @@ VALUES ($1, $2, $3, 0, 0) ON CONFLICT DO NOTHING`, pt, start, asOf)
 		if err := q.QueryRow(ctx, `-- name: ArchiveGameBoards
 WITH ranked AS (
     SELECT s.game_id, s.user_id, v.value, v.achieved_at,
-           row_number() OVER (PARTITION BY s.game_id ORDER BY v.value DESC, v.achieved_at ASC, s.user_id DESC) AS rn`+boardRows+`
+           row_number() OVER (PARTITION BY s.game_id ORDER BY v.rank_value DESC, v.achieved_at ASC, s.user_id DESC) AS rn`+boardRows+`
     WHERE s.period_type = $1 AND s.period_start = $2
 ), ins AS (
     INSERT INTO leaderboard_snapshots (scope, game_id, period_type, period_start, as_of, rank, user_id, score, achieved_at)
@@ -312,31 +322,40 @@ func (r *ReportRepo) TopPlayers(ctx context.Context, q application.ReportQuery) 
 WITH windows(w, from_d, to_d) AS (
     VALUES ('cur', $1::date, $2::date), ('prev', $3::date, $4::date)
 ), per_game AS (
-    SELECT w.w, s.user_id, s.game_id, g.global_weight, g.max_score,
-           CASE WHEN g.scoring_strategy = 'cumulative'
-                THEN LEAST(sum(s.total_score), 9007199254740991)
+    SELECT w.w, s.user_id, s.game_id, g.global_weight, g.max_score, g.sort_order = 'asc' AS lower_is_better,
+           CASE WHEN g.scoring_strategy = 'cumulative' THEN LEAST(sum(s.total_score), 9007199254740991)
+                WHEN g.sort_order = 'asc' THEN min(s.best_score)
                 ELSE max(s.best_score) END::bigint AS value,
            CASE WHEN g.scoring_strategy = 'cumulative'
                 THEN max(s.total_achieved_at)
-                ELSE (array_agg(s.best_achieved_at ORDER BY s.best_score DESC, s.best_achieved_at ASC))[1] END AS achieved_at,
+                -- earliest time the range's best value was reached
+                ELSE (array_agg(s.best_achieved_at ORDER BY
+                        CASE WHEN g.sort_order = 'asc' THEN s.best_score ELSE -s.best_score END,
+                        s.best_achieved_at))[1] END AS achieved_at,
            sum(s.submission_count) AS submissions
     FROM windows w
     JOIN user_game_stats s ON s.period_type = 'daily' AND s.period_start >= w.from_d AND s.period_start < w.to_d
     JOIN games g ON g.id = s.game_id
     JOIN users u ON u.id = s.user_id AND u.status = 'active'
     WHERE ($5::uuid IS NULL AND g.global_weight > 0) OR s.game_id = $5::uuid
-    GROUP BY w.w, s.user_id, s.game_id, g.global_weight, g.max_score, g.scoring_strategy
+    GROUP BY w.w, s.user_id, s.game_id, g.global_weight, g.max_score, g.scoring_strategy, g.sort_order
 ), per_user AS (
     SELECT w, user_id,
            CASE WHEN $5::uuid IS NULL
-                THEN LEAST(sum(floor(value::numeric * global_weight * 100 / max_score)), 9007199254740991)
+                THEN LEAST(sum(floor((CASE WHEN lower_is_better THEN GREATEST(max_score - value, 0) ELSE value END)::numeric
+                                     * global_weight * 100 / max_score)), 9007199254740991)
                 ELSE sum(value) END::bigint AS score,
+           -- ranking key: points (global) or the signed game value (game report)
+           CASE WHEN $5::uuid IS NULL
+                THEN LEAST(sum(floor((CASE WHEN lower_is_better THEN GREATEST(max_score - value, 0) ELSE value END)::numeric
+                                     * global_weight * 100 / max_score)), 9007199254740991)
+                ELSE sum(CASE WHEN lower_is_better THEN -value ELSE value END) END::bigint AS rank_score,
            max(achieved_at) AS achieved_at,
            count(*) AS games_played,
            sum(submissions)::bigint AS submissions
     FROM per_game GROUP BY w, user_id
 ), ranked AS (
-    SELECT *, row_number() OVER (PARTITION BY w ORDER BY score DESC, achieved_at ASC, user_id DESC) AS rn
+    SELECT *, row_number() OVER (PARTITION BY w ORDER BY rank_score DESC, achieved_at ASC, user_id DESC) AS rn
     FROM per_user
 )
 SELECT c.rn, c.user_id, u.username, u.display_name, c.score, c.games_played, c.submissions, p.rn

@@ -60,7 +60,10 @@ SELECT `+submissionColumns+` FROM score_submissions WHERE user_id = $1 AND idemp
 // ord), so two transactions can never lock them in opposite orders
 // (no deadlocks). RETURNING yields the absolute post-update state that the
 // outbox event carries.
-func (r *ScoreRepo) UpsertStats(ctx context.Context, s *domain.Submission, periods []domain.Period) ([]domain.Stats, error) {
+//
+// For lower-is-better games the "best" score is the minimum (LEAST), and its
+// achieved-at moves only on a strictly lower value.
+func (r *ScoreRepo) UpsertStats(ctx context.Context, s *domain.Submission, periods []domain.Period, lowerIsBetter bool) ([]domain.Stats, error) {
 	types := make([]string, len(periods))
 	starts := make([]time.Time, len(periods))
 	for i, p := range periods {
@@ -73,8 +76,10 @@ SELECT $1, p.period_type, p.period_start, $2, $3, $4, LEAST($3, 9007199254740991
 FROM unnest($5::text[], $6::date[]) WITH ORDINALITY AS p(period_type, period_start, ord)
 ORDER BY p.ord
 ON CONFLICT (game_id, period_type, period_start, user_id) DO UPDATE SET
-    best_score        = GREATEST(s.best_score, EXCLUDED.best_score),
-    best_achieved_at  = CASE WHEN EXCLUDED.best_score > s.best_score
+    best_score        = CASE WHEN $7 THEN LEAST(s.best_score, EXCLUDED.best_score)
+                             ELSE GREATEST(s.best_score, EXCLUDED.best_score) END,
+    best_achieved_at  = CASE WHEN ($7 AND EXCLUDED.best_score < s.best_score)
+                               OR (NOT $7 AND EXCLUDED.best_score > s.best_score)
                              THEN EXCLUDED.best_achieved_at ELSE s.best_achieved_at END,
     total_score       = LEAST(s.total_score + EXCLUDED.total_score, 9007199254740991),
     total_achieved_at = CASE WHEN EXCLUDED.total_score > 0 AND s.total_score < 9007199254740991
@@ -83,7 +88,7 @@ ON CONFLICT (game_id, period_type, period_start, user_id) DO UPDATE SET
     last_submitted_at = GREATEST(s.last_submitted_at, EXCLUDED.last_submitted_at)
 RETURNING period_type, period_start, best_score, best_achieved_at, total_score, total_achieved_at,
           submission_count, first_submitted_at, last_submitted_at`,
-		s.GameID, s.UserID, s.Score, s.SubmittedAt, types, starts)
+		s.GameID, s.UserID, s.Score, s.SubmittedAt, types, starts, lowerIsBetter)
 	if err != nil {
 		return nil, mapErr("upsert stats", err)
 	}
@@ -140,7 +145,7 @@ func (r *ScoreRepo) UserGames(ctx context.Context, userID uuid.UUID) ([]applicat
 	rows, err := r.db.q(ctx).Query(ctx, `-- name: UserGames
 SELECT s.user_id, s.game_id, s.period_type, s.period_start, s.best_score, s.best_achieved_at, s.total_score,
        s.total_achieved_at, s.submission_count, s.first_submitted_at, s.last_submitted_at,
-       g.id, g.slug, g.name, g.description, g.scoring_strategy, g.max_score, g.global_weight, g.status,
+       g.id, g.slug, g.name, g.description, g.scoring_strategy, g.sort_order, g.max_score, g.global_weight, g.status,
        g.created_by, g.created_at, g.updated_at
 FROM user_game_stats s JOIN games g ON g.id = s.game_id
 WHERE s.user_id = $1 AND s.period_type = 'all'
@@ -152,16 +157,17 @@ ORDER BY s.last_submitted_at DESC`, userID)
 	var out []application.UserGame
 	for rows.Next() {
 		var ug application.UserGame
-		var pt, strategy, status string
+		var pt, strategy, order, status string
 		if err := rows.Scan(&ug.Stats.UserID, &ug.Stats.GameID, &pt, &ug.Stats.PeriodStart, &ug.Stats.BestScore,
 			&ug.Stats.BestAchievedAt, &ug.Stats.TotalScore, &ug.Stats.TotalAchievedAt, &ug.Stats.SubmissionCount,
 			&ug.Stats.FirstSubmittedAt, &ug.Stats.LastSubmittedAt,
-			&ug.Game.ID, &ug.Game.Slug, &ug.Game.Name, &ug.Game.Description, &strategy, &ug.Game.MaxScore,
+			&ug.Game.ID, &ug.Game.Slug, &ug.Game.Name, &ug.Game.Description, &strategy, &order, &ug.Game.MaxScore,
 			&ug.Game.GlobalWeight, &status, &ug.Game.CreatedBy, &ug.Game.CreatedAt, &ug.Game.UpdatedAt); err != nil {
 			return nil, mapErr("scan user game", err)
 		}
 		ug.Stats.PeriodType = domain.PeriodType(pt)
-		ug.Game.ScoringStrategy, ug.Game.Status = domain.ScoringStrategy(strategy), domain.GameStatus(status)
+		ug.Game.ScoringStrategy, ug.Game.SortOrder, ug.Game.Status =
+			domain.ScoringStrategy(strategy), domain.SortOrder(order), domain.GameStatus(status)
 		out = append(out, ug)
 	}
 	return out, mapErr("user games", rows.Err())

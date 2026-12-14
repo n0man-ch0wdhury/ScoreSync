@@ -142,7 +142,7 @@ func (s *ScoreService) Submit(ctx context.Context, p *Principal, in SubmitInput)
 			}
 			return err
 		}
-		stats, err := s.scores.UpsertStats(ctx, sub, periods)
+		stats, err := s.scores.UpsertStats(ctx, sub, periods, game.LowerIsBetter())
 		if err != nil {
 			return err
 		}
@@ -237,7 +237,7 @@ func (s *ScoreService) attachStanding(ctx context.Context, res *SubmitResult) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.SyncApplyTimeout)
 	defer cancel()
-	st, err := s.board.Standing(ctx, domain.GameBoard(res.Submission.GameID, s.cal.AllTime()), res.Submission.UserID, 0)
+	st, err := s.board.Standing(ctx, domain.BoardFor(res.Game, s.cal.AllTime()), res.Submission.UserID, 0)
 	if err != nil {
 		s.log.WarnContext(ctx, "standing after submit", "error", err)
 		return
@@ -265,7 +265,7 @@ func (s *ScoreService) Mine(ctx context.Context, p *Principal, gameID uuid.UUID)
 		}
 		return nil, err
 	}
-	standing, err := s.board.Standing(ctx, domain.GameBoard(gameID, s.cal.AllTime()), p.UserID, 0)
+	standing, err := s.board.Standing(ctx, domain.BoardFor(g, s.cal.AllTime()), p.UserID, 0)
 	if err != nil {
 		s.log.WarnContext(ctx, "standing unavailable", "error", err)
 	}
