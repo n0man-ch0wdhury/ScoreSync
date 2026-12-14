@@ -139,6 +139,14 @@ func withSyncApply(on bool) harnessOpt {
 	return func(c *config.Config) { c.Leaderboard.SyncApply = on }
 }
 
+// withLongTokens keeps access tokens valid across large fake-clock jumps.
+func withLongTokens() harnessOpt {
+	return func(c *config.Config) {
+		c.Auth.AccessTTL = 90 * 24 * time.Hour
+		c.Auth.RefreshTTL = 180 * 24 * time.Hour
+	}
+}
+
 func testConfig(tb testing.TB) *config.Config {
 	tb.Helper()
 	for k, v := range map[string]string{
