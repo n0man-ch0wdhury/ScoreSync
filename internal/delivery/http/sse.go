@@ -236,7 +236,8 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, b domain.Bo
 	send := func(chunks ...[]byte) bool {
 		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		for _, c := range chunks {
-			if _, err := w.Write(c); err != nil {
+			// text/event-stream carrying server-encoded JSON, never rendered as HTML.
+			if _, err := w.Write(c); err != nil { //nolint:gosec // G705: not an HTML context
 				return false
 			}
 		}

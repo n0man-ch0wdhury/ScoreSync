@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -225,7 +226,7 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken string, meta Cli
 
 	plain, next := s.newRefreshToken(u.ID, rt.FamilyID, meta)
 	if err := s.tokens.Rotate(ctx, rt.ID, next); err != nil {
-		if err == ErrTokenNotActive {
+		if errors.Is(err, ErrTokenNotActive) {
 			// Lost a race with another use of the same token: indistinguishable
 			// from replay by an attacker, so treat it as reuse.
 			s.revokeForReuse(ctx, rt)

@@ -19,7 +19,7 @@ const (
 	CodeConflict           ErrorCode = "conflict"
 	CodeUnauthorized       ErrorCode = "unauthorized"
 	CodeForbidden          ErrorCode = "forbidden"
-	CodeInvalidCredentials ErrorCode = "invalid_credentials"
+	CodeInvalidCredentials ErrorCode = "invalid_credentials" //nolint:gosec // G101: an error code, not a credential
 	CodeAccountSuspended   ErrorCode = "account_suspended"
 	CodeRateLimited        ErrorCode = "rate_limited"
 	CodeGameInactive       ErrorCode = "game_inactive"

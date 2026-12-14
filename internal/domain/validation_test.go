@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -127,9 +128,5 @@ func TestIdempotencyKeyAndRequestHash(t *testing.T) {
 }
 
 func asError(err error, target **Error) bool {
-	de, ok := err.(*Error)
-	if ok {
-		*target = de
-	}
-	return ok
+	return errors.As(err, target)
 }

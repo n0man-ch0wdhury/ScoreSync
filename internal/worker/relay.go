@@ -210,7 +210,7 @@ func (r *Relay) handleControl(ctx context.Context, ev application.OutboxEvent) e
 	case domain.EventUserSuspended, domain.EventUserReactivated:
 		var p domain.UserStatusChanged
 		if err := json.Unmarshal(ev.Payload, &p); err != nil || p.UserID == uuid.Nil {
-			return permanentError{fmt.Errorf("decode %s payload: %v", ev.Type, err)}
+			return permanentError{fmt.Errorf("decode %s payload: %w", ev.Type, err)}
 		}
 		if ev.Type == domain.EventUserSuspended {
 			return r.removeUser(ctx, p.UserID)
@@ -219,7 +219,7 @@ func (r *Relay) handleControl(ctx context.Context, ev application.OutboxEvent) e
 	case domain.EventRebuildRequested:
 		var p domain.RebuildRequested
 		if err := json.Unmarshal(ev.Payload, &p); err != nil || !p.Scope.Valid() {
-			return permanentError{fmt.Errorf("decode rebuild payload: %v", err)}
+			return permanentError{fmt.Errorf("decode rebuild payload: %w", err)}
 		}
 		return r.rebuilder.RebuildScope(ctx, p.Scope, p.GameID)
 	default:
@@ -354,5 +354,5 @@ func Backoff(attempt int, base, maxDelay time.Duration) time.Duration {
 	if half <= 0 {
 		return d
 	}
-	return half + rand.N(half+1)
+	return half + rand.N(half+1) //nolint:gosec // G404: retry jitter, not security-sensitive
 }

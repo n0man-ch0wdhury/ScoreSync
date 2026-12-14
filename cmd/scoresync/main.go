@@ -141,7 +141,7 @@ func healthcheck(args []string) int {
 		url = args[0]
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
-	res, err := client.Get(url)
+	res, err := client.Get(url) //nolint:gosec // G704: URL is the operator's own CLI argument (container health probe)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "unhealthy:", err)
 		return 1

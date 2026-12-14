@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"net/netip"
 	"time"
 
@@ -303,7 +302,3 @@ INSERT INTO admin_audit_log (actor_id, action, target_type, target_id, details) 
 		actor, action, targetType, targetID, details)
 	return mapErr("record audit", err)
 }
-
-var errNoRows = pgx.ErrNoRows
-
-func isNoRows(err error) bool { return errors.Is(err, errNoRows) }

@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -58,7 +59,8 @@ func Authenticate(auth Authenticator, writeErr ErrorWriter) func(http.Handler) h
 			if err != nil {
 				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 				msg := "invalid or expired access token"
-				if de, ok := err.(*domain.Error); ok {
+				var de *domain.Error
+				if errors.As(err, &de) {
 					msg = de.Message
 				}
 				writeErr(w, r, http.StatusUnauthorized, string(domain.CodeUnauthorized), msg)

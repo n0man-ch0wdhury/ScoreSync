@@ -82,7 +82,7 @@ func runSeed(ctx context.Context, a *app.App) error {
 	}
 
 	const players = 60
-	rng := rand.New(rand.NewPCG(42, 2026)) // deterministic demo data
+	rng := rand.New(rand.NewPCG(42, 2026)) //nolint:gosec // G404: deterministic demo data, not security-sensitive
 	submitted := 0
 	for i := 1; i <= players; i++ {
 		username := fmt.Sprintf("player%02d", i)

@@ -330,7 +330,7 @@ func (r *reader) str(key, def string) string {
 // secret reads KEY_FILE (preferred) or KEY. Values are never logged.
 func (r *reader) secret(key string) string {
 	if path, ok := r.raw(key + "_FILE"); ok {
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) //nolint:gosec // G304: operator-supplied secret file path (VAR_FILE)
 		if err != nil {
 			r.errs = append(r.errs, fmt.Errorf("%s_FILE: %w", key, err))
 			return ""

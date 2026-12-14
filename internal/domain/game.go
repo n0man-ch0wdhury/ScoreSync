@@ -143,8 +143,7 @@ func ValidateSlug(slug string) error {
 		return ErrValidation(FieldError{"slug", "must not start/end with '-' or contain '--'"})
 	}
 	for i := 0; i < n; i++ {
-		c := slug[i]
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+		if c := slug[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 			return ErrValidation(FieldError{"slug", "may contain only lowercase letters, digits and '-'"})
 		}
 	}
