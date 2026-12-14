@@ -1,0 +1,94 @@
+groups:
+  - name: scoresync-availability
+    rules:
+      - alert: ScoreSyncInstanceDown
+        expr: up{job=~"scoresync-.*"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} instance {{ $labels.instance }} is down"
+
+      - alert: ScoreSyncHighErrorRate
+        expr: |
+          sum(rate(scoresync_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(scoresync_http_requests_total[5m])), 1) > 0.02
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "More than 2% of API requests are failing with 5xx"
+
+      - alert: ScoreSyncHighLatency
+        expr: |
+          histogram_quantile(0.99, sum by (le, route) (rate(scoresync_http_request_duration_seconds_bucket{route!~".*/stream"}[5m]))) > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "p99 latency of {{ $labels.route }} above 500ms"
+
+      - alert: ScoreSyncLoadShedding
+        expr: sum(rate(scoresync_http_load_shed_total[5m])) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "API is shedding load (HTTP_MAX_IN_FLIGHT reached); scale out"
+
+  - name: scoresync-consistency
+    rules:
+      - alert: ScoreSyncOutboxLagging
+        expr: max(scoresync_outbox_oldest_pending_age_seconds) > 60
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Leaderboard updates delayed: oldest pending outbox event is {{ $value | humanizeDuration }} old"
+          runbook: "docs/operations.md#outbox-backlog"
+
+      - alert: ScoreSyncOutboxDeadLetters
+        expr: max(scoresync_outbox_dead_events) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} outbox events are dead-lettered and not reflected in Redis"
+          runbook: "docs/operations.md#dead-letters"
+
+      - alert: ScoreSyncLeaderboardDrift
+        expr: sum(increase(scoresync_leaderboard_reconcile_drift_total[1h])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Reconciler found Redis/PostgreSQL drift and rebuilt boards"
+
+      - alert: ScoreSyncWorkerFailing
+        expr: sum by (job) (rate(scoresync_worker_failures_total[10m])) > 0.05
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Background job {{ $labels.job }} keeps failing"
+
+  - name: scoresync-dependencies
+    rules:
+      - alert: ScoreSyncSecurityChecksFailingOpen
+        expr: sum by (check) (rate(scoresync_fail_open_total[5m])) > 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Security check {{ $labels.check }} is failing open (Redis unavailable?)"
+
+      - alert: ScoreSyncDBPoolSaturated
+        expr: max(scoresync_db_pool_acquired_connections / scoresync_db_pool_max_connections) > 0.9
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "PostgreSQL connection pool above 90% utilisation"
+
+      - alert: ScoreSyncRedisErrors
+        expr: sum(rate(scoresync_redis_errors_total[5m])) > 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Redis commands are failing"
+
+      - alert: ScoreSyncLoginAttack
+        expr: sum(rate(scoresync_login_failures_total[5m])) > 5
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Elevated failed-login rate (possible credential stuffing)"
