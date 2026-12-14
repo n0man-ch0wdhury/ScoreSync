@@ -1,0 +1,717 @@
+openapi: 3.1.0
+info:
+  title: ScoreSync API
+  version: 1.0.0
+  summary: Real-time leaderboard platform.
+  description: |
+    Versioned REST API for registration, games, score submission and
+    real-time leaderboards backed by Redis Sorted Sets.
+
+    **Scores** are non-negative integers bounded by each game's `max_score`.
+    Higher ranks first; ties are broken by who reached the value first, then
+    by user id. Global points per game are
+    `floor(value * global_weight * 100 / max_score)`.
+
+    **Errors** always use the envelope
+    `{"error": {"code", "message", "details"?, "request_id"}}`.
+
+    **Rate limits** return `429` with `Retry-After`; responses carry
+    `RateLimit-Limit` / `RateLimit-Remaining`.
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:8080
+    description: Local API (also reachable through NGINX on port 80)
+tags:
+  - name: Auth
+  - name: Users
+  - name: Games
+  - name: Scores
+  - name: Leaderboards
+  - name: Reports
+  - name: Admin
+  - name: Operations
+
+security: []
+
+paths:
+  /health:
+    get:
+      tags: [Operations]
+      summary: Liveness probe
+      responses:
+        "200": { description: Process is alive }
+  /ready:
+    get:
+      tags: [Operations]
+      summary: Readiness probe (PostgreSQL and Redis reachable, not draining)
+      responses:
+        "200": { description: Ready }
+        "503": { description: Not ready or draining }
+
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a USER account and start a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterRequest" }
+      responses:
+        "201": { description: Registered, content: { application/json: { schema: { $ref: "#/components/schemas/AuthResponse" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in
+      description: Repeated failures lock the account (and the client IP) temporarily.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              additionalProperties: false
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200": { description: Logged in, content: { application/json: { schema: { $ref: "#/components/schemas/AuthResponse" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: Account suspended }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate a refresh token
+      description: |
+        Each refresh token is single-use. Presenting a token that was already
+        rotated is treated as theft and revokes the whole session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              additionalProperties: false
+              properties:
+                refresh_token: { type: string }
+      responses:
+        "200": { description: New token pair, content: { application/json: { schema: { $ref: "#/components/schemas/AuthResponse" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: End the current session (refresh family and access tokens)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Logged out }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/auth/logout-all:
+    post:
+      tags: [Auth]
+      summary: End every session of the caller
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: All sessions revoked }
+
+  /api/v1/users/me:
+    get:
+      tags: [Users]
+      summary: Current account
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Account, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+    patch:
+      tags: [Users]
+      summary: Update profile (username, display name)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                username: { type: string, pattern: "^[A-Za-z0-9_-]{3,32}$" }
+                display_name: { type: string, maxLength: 64 }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /api/v1/users/me/password:
+    post:
+      tags: [Users]
+      summary: Change password
+      description: Revokes every session and returns a fresh one for the caller.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              additionalProperties: false
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        "200": { description: Password changed, content: { application/json: { schema: { $ref: "#/components/schemas/AuthResponse" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /api/v1/users/me/games:
+    get:
+      tags: [Users]
+      summary: Games the caller has played (participation tracking)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Games with all-time stats }
+  /api/v1/users/{id}/profile:
+    get:
+      tags: [Users]
+      summary: Public profile with global standing
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: Profile }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/games:
+    get:
+      tags: [Games]
+      summary: List games (non-admins see active games only)
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [active, inactive] } }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/ListLimit"
+      responses:
+        "200": { description: Page of games, content: { application/json: { schema: { $ref: "#/components/schemas/GameList" } } } }
+    post:
+      tags: [Games]
+      summary: Create a game (ADMIN)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateGameRequest" }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Game" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /api/v1/games/{id}:
+    parameters: [{ $ref: "#/components/parameters/IdPath" }]
+    get:
+      tags: [Games]
+      summary: Get a game
+      responses:
+        "200": { description: Game, content: { application/json: { schema: { $ref: "#/components/schemas/Game" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Games]
+      summary: Update a game (ADMIN)
+      description: |
+        `scoring_strategy` and `max_score` are immutable. Changing
+        `global_weight` triggers a rebuild of the global leaderboards.
+        Set `status` to activate/deactivate (only active games accept scores).
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, maxLength: 100 }
+                description: { type: string, maxLength: 2000 }
+                global_weight: { type: integer, minimum: 0, maximum: 1000 }
+                status: { type: string, enum: [active, inactive] }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Game" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [Games]
+      summary: Delete a game without submissions (ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Deleted }
+        "409": { description: Game has submissions; deactivate it instead }
+  /api/v1/games/{id}/stats:
+    get:
+      tags: [Games]
+      summary: Game statistics
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: Statistics }
+
+  /api/v1/games/{id}/scores:
+    post:
+      tags: [Scores]
+      summary: Submit a score
+      description: |
+        Requires an `Idempotency-Key` (1-128 printable ASCII). Retrying with
+        the same key and payload replays the original result (`200`,
+        `Idempotent-Replayed: true`); the same key with a different payload
+        is rejected (`422 idempotency_key_reused`).
+
+        `leaderboard.status` is `applied` when Redis already reflects the
+        score, `pending` when the outbox worker will apply it momentarily.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [score]
+              additionalProperties: false
+              properties:
+                score: { type: integer, minimum: 0, description: "Must be <= the game's max_score." }
+      responses:
+        "201": { description: Recorded, content: { application/json: { schema: { $ref: "#/components/schemas/SubmitResponse" } } } }
+        "200": { description: Idempotent replay, content: { application/json: { schema: { $ref: "#/components/schemas/SubmitResponse" } } } }
+        "403": { description: Account suspended }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: Game inactive }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/games/{id}/scores/me:
+    get:
+      tags: [Scores]
+      summary: Caller's stats and standing for a game
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: Stats }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/games/{id}/scores/history:
+    get:
+      tags: [Scores]
+      summary: Submission history (own; admins may pass user_id)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - { name: user_id, in: query, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/ListLimit"
+      responses:
+        "200": { description: Submissions, newest first }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/leaderboards/global:
+    get:
+      tags: [Leaderboards]
+      summary: All-time global leaderboard
+      parameters: [{ $ref: "#/components/parameters/Offset" }, { $ref: "#/components/parameters/PageLimit" }]
+      responses:
+        "200": { description: Page, content: { application/json: { schema: { $ref: "#/components/schemas/LeaderboardPage" } } } }
+        "503": { description: Ranking store unavailable }
+  /api/v1/leaderboards/global/around-me:
+    get:
+      tags: [Leaderboards]
+      summary: Caller's global standing with neighbours
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/Radius"
+        - $ref: "#/components/parameters/Period"
+        - $ref: "#/components/parameters/Date"
+      responses:
+        "200": { description: Standing, content: { application/json: { schema: { $ref: "#/components/schemas/Standing" } } } }
+        "404": { description: Caller has no ranking on this board }
+  /api/v1/leaderboards/global/stream:
+    get:
+      tags: [Leaderboards]
+      summary: Server-sent events with the live top N of the global board
+      responses:
+        "200": { description: "text/event-stream; events named `leaderboard` carry a LeaderboardPage" }
+        "503": { description: Stream capacity reached }
+  /api/v1/leaderboards/games/{id}:
+    get:
+      tags: [Leaderboards]
+      summary: Game leaderboard (all-time or a period)
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - $ref: "#/components/parameters/Period"
+        - $ref: "#/components/parameters/Date"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/PageLimit"
+      responses:
+        "200": { description: Page, content: { application/json: { schema: { $ref: "#/components/schemas/LeaderboardPage" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/leaderboards/games/{id}/me:
+    get:
+      tags: [Leaderboards]
+      summary: Caller's rank, score and percentile on a game board
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdPath" }, { $ref: "#/components/parameters/Period" }, { $ref: "#/components/parameters/Date" }]
+      responses:
+        "200": { description: Standing, content: { application/json: { schema: { $ref: "#/components/schemas/Standing" } } } }
+  /api/v1/leaderboards/games/{id}/around-me:
+    get:
+      tags: [Leaderboards]
+      summary: Players surrounding the caller on a game board
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - $ref: "#/components/parameters/Radius"
+        - $ref: "#/components/parameters/Period"
+        - $ref: "#/components/parameters/Date"
+      responses:
+        "200": { description: Standing with neighbours, content: { application/json: { schema: { $ref: "#/components/schemas/Standing" } } } }
+  /api/v1/leaderboards/games/{id}/stream:
+    get:
+      tags: [Leaderboards]
+      summary: Server-sent events with the live top N of a game board
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: text/event-stream }
+  /api/v1/leaderboards/daily:
+    get:
+      tags: [Leaderboards]
+      summary: Daily leaderboard (global, or a game with game_id)
+      description: Closed periods whose live keys expired are served from the archive (`source=archive`).
+      parameters: [{ $ref: "#/components/parameters/GameIdQuery" }, { $ref: "#/components/parameters/Date" }, { $ref: "#/components/parameters/Offset" }, { $ref: "#/components/parameters/PageLimit" }]
+      responses:
+        "200": { description: Page, content: { application/json: { schema: { $ref: "#/components/schemas/LeaderboardPage" } } } }
+  /api/v1/leaderboards/weekly:
+    get:
+      tags: [Leaderboards]
+      summary: ISO-week leaderboard containing `date`
+      parameters: [{ $ref: "#/components/parameters/GameIdQuery" }, { $ref: "#/components/parameters/Date" }, { $ref: "#/components/parameters/Offset" }, { $ref: "#/components/parameters/PageLimit" }]
+      responses:
+        "200": { description: Page, content: { application/json: { schema: { $ref: "#/components/schemas/LeaderboardPage" } } } }
+  /api/v1/leaderboards/monthly:
+    get:
+      tags: [Leaderboards]
+      summary: Calendar-month leaderboard containing `date`
+      parameters: [{ $ref: "#/components/parameters/GameIdQuery" }, { $ref: "#/components/parameters/Date" }, { $ref: "#/components/parameters/Offset" }, { $ref: "#/components/parameters/PageLimit" }]
+      responses:
+        "200": { description: Page, content: { application/json: { schema: { $ref: "#/components/schemas/LeaderboardPage" } } } }
+  /api/v1/leaderboards/me:
+    get:
+      tags: [Leaderboards]
+      summary: Caller's global rank and rank in every game played
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Summary }
+  /api/v1/leaderboards/me/history:
+    get:
+      tags: [Leaderboards]
+      summary: Caller's daily rank history (global or per game)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/GameIdQuery"
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        "200": { description: Rank points }
+
+  /api/v1/reports/top-players:
+    get:
+      tags: [Reports]
+      summary: Top players report (ADMIN)
+      description: |
+        Select the window either with `period` (+ optional `date`) or with
+        `from`/`to` (inclusive dates, max 366 days). Rankings are compared
+        with the immediately preceding window of equal length.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/ReportPeriod" }, { $ref: "#/components/parameters/Date" }, { $ref: "#/components/parameters/From" }, { $ref: "#/components/parameters/To" }, { $ref: "#/components/parameters/GameIdQuery" }, { $ref: "#/components/parameters/ReportLimit" }]
+      responses:
+        "200": { description: Report, content: { application/json: { schema: { $ref: "#/components/schemas/Report" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/reports/games/{id}/top-players:
+    get:
+      tags: [Reports]
+      summary: Top players report for one game (ADMIN)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdPath" }, { $ref: "#/components/parameters/ReportPeriod" }, { $ref: "#/components/parameters/Date" }, { $ref: "#/components/parameters/From" }, { $ref: "#/components/parameters/To" }, { $ref: "#/components/parameters/ReportLimit" }]
+      responses:
+        "200": { description: Report, content: { application/json: { schema: { $ref: "#/components/schemas/Report" } } } }
+  /api/v1/reports/export/csv:
+    get:
+      tags: [Reports]
+      summary: Export a top players report as CSV (ADMIN)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/ReportPeriod" }, { $ref: "#/components/parameters/Date" }, { $ref: "#/components/parameters/From" }, { $ref: "#/components/parameters/To" }, { $ref: "#/components/parameters/GameIdQuery" }, { $ref: "#/components/parameters/ReportLimit" }]
+      responses:
+        "200": { description: CSV file, content: { text/csv: { schema: { type: string } } } }
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: List users
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [active, suspended] } }
+        - { name: role, in: query, schema: { type: string, enum: [USER, ADMIN] } }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/ListLimit"
+      responses:
+        "200": { description: Users }
+  /api/v1/admin/users/{id}:
+    patch:
+      tags: [Admin]
+      summary: Change a user's role or status
+      description: Revokes the user's sessions; suspension removes them from all leaderboards.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                role: { type: string, enum: [USER, ADMIN] }
+                status: { type: string, enum: [active, suspended] }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "403": { description: Not an admin, or attempting to change own role/status }
+  /api/v1/admin/leaderboards/rebuild:
+    post:
+      tags: [Admin]
+      summary: Rebuild Redis leaderboards from PostgreSQL
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scope]
+              additionalProperties: false
+              properties:
+                scope: { type: string, enum: [all, global, game] }
+                game_id: { type: string, format: uuid }
+      responses:
+        "202": { description: Rebuild queued }
+  /api/v1/admin/outbox:
+    get:
+      tags: [Admin]
+      summary: Inspect outbox events (default status=dead)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, processed, dead] } }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/ListLimit"
+      responses:
+        "200": { description: Events }
+  /api/v1/admin/outbox/stats:
+    get:
+      tags: [Admin]
+      summary: Outbox backlog
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Backlog }
+  /api/v1/admin/outbox/{id}/retry:
+    post:
+      tags: [Admin]
+      summary: Re-queue a dead-lettered event
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }]
+      responses:
+        "204": { description: Re-queued }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    IdPath: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    GameIdQuery: { name: game_id, in: query, schema: { type: string, format: uuid } }
+    Cursor: { name: cursor, in: query, schema: { type: string }, description: "Opaque cursor from next_cursor." }
+    ListLimit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+    Offset: { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+    PageLimit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+    Radius: { name: radius, in: query, schema: { type: integer, minimum: 0, maximum: 25, default: 5 } }
+    Period: { name: period, in: query, schema: { type: string, enum: [all, daily, weekly, monthly], default: all } }
+    ReportPeriod: { name: period, in: query, schema: { type: string, enum: [daily, weekly, monthly] } }
+    Date: { name: date, in: query, schema: { type: string, format: date }, description: "Any day inside the wanted period (default today, in LEADERBOARD_TIMEZONE)." }
+    From: { name: from, in: query, schema: { type: string, format: date } }
+    To: { name: to, in: query, schema: { type: string, format: date } }
+    ReportLimit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+  responses:
+    Validation: { description: Validation failed, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Unauthorized: { description: Missing or invalid credentials, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Forbidden: { description: Insufficient role, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    NotFound: { description: Not found, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Conflict: { description: Conflict, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    RateLimited:
+      description: Rate limited
+      headers: { Retry-After: { schema: { type: integer } } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, examples: [validation_failed, not_found, conflict, unauthorized, forbidden, rate_limited, idempotency_key_reused, game_inactive] }
+            message: { type: string }
+            request_id: { type: string }
+            details:
+              type: array
+              items: { type: object, properties: { field: { type: string }, message: { type: string } } }
+    RegisterRequest:
+      type: object
+      required: [email, username, password]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        username: { type: string, pattern: "^[A-Za-z0-9_-]{3,32}$" }
+        password: { type: string, minLength: 12, maxLength: 128 }
+        display_name: { type: string, maxLength: 64 }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        username: { type: string }
+        display_name: { type: string }
+        role: { type: string, enum: [USER, ADMIN] }
+        status: { type: string, enum: [active, suspended] }
+        created_at: { type: string, format: date-time }
+    AuthResponse:
+      type: object
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        token_type: { type: string, const: Bearer }
+        access_token: { type: string }
+        expires_in: { type: integer }
+        access_expires_at: { type: string, format: date-time }
+        refresh_token: { type: string }
+        refresh_expires_at: { type: string, format: date-time }
+    CreateGameRequest:
+      type: object
+      required: [slug, name, max_score]
+      additionalProperties: false
+      properties:
+        slug: { type: string, minLength: 3, maxLength: 64, pattern: "^[a-z0-9-]+$" }
+        name: { type: string, maxLength: 100 }
+        description: { type: string, maxLength: 2000 }
+        scoring_strategy: { type: string, enum: [best, cumulative], default: best }
+        max_score: { type: integer, minimum: 1, maximum: 1000000000000 }
+        global_weight: { type: integer, minimum: 0, maximum: 1000, default: 100 }
+    Game:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        scoring_strategy: { type: string, enum: [best, cumulative] }
+        max_score: { type: integer }
+        global_weight: { type: integer }
+        status: { type: string, enum: [active, inactive] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    GameList:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Game" } }
+        next_cursor: { type: string }
+    SubmitResponse:
+      type: object
+      properties:
+        submission:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            game_id: { type: string, format: uuid }
+            score: { type: integer }
+            submitted_at: { type: string, format: date-time }
+        game: { type: object, properties: { id: { type: string }, slug: { type: string }, name: { type: string } } }
+        stats:
+          type: object
+          properties:
+            leaderboard_value: { type: integer }
+            best_score: { type: integer }
+            total_score: { type: integer }
+            submission_count: { type: integer }
+        leaderboard:
+          type: object
+          properties:
+            status: { type: string, enum: [applied, pending, replayed] }
+            rank: { type: integer }
+            total: { type: integer }
+            percentile: { type: number }
+        replayed: { type: boolean }
+    Board:
+      type: object
+      properties:
+        scope: { type: string, enum: [global, game] }
+        game_id: { type: string, format: uuid }
+        period: { type: string, enum: [all, daily, weekly, monthly] }
+        period_key: { type: string, examples: [all, "2026-12-14", "2026-W51", "2026-12"] }
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+    Entry:
+      type: object
+      properties:
+        rank: { type: integer }
+        user_id: { type: string, format: uuid }
+        username: { type: string }
+        display_name: { type: string }
+        score: { type: integer }
+        achieved_at: { type: string, format: date-time }
+    LeaderboardPage:
+      type: object
+      properties:
+        board: { $ref: "#/components/schemas/Board" }
+        source: { type: string, enum: [live, archive] }
+        total: { type: integer }
+        offset: { type: integer }
+        limit: { type: integer }
+        next_offset: { type: [integer, "null"] }
+        entries: { type: array, items: { $ref: "#/components/schemas/Entry" } }
+    Standing:
+      type: object
+      properties:
+        board: { $ref: "#/components/schemas/Board" }
+        user_id: { type: string, format: uuid }
+        rank: { type: integer }
+        score: { type: integer }
+        percentile: { type: number, description: "100 * (total - rank + 1) / total" }
+        total: { type: integer }
+        achieved_at: { type: string, format: date-time }
+        neighbors: { type: array, items: { $ref: "#/components/schemas/Entry" } }
+    Report:
+      type: object
+      properties:
+        scope: { type: string, enum: [global, game] }
+        period_type: { type: string, enum: [daily, weekly, monthly, custom] }
+        period_key: { type: string }
+        period_start: { type: string, format: date-time }
+        period_end: { type: string, format: date-time }
+        previous_period_start: { type: string, format: date-time }
+        previous_period_end: { type: string, format: date-time }
+        generated_at: { type: string, format: date-time }
+        rows:
+          type: array
+          items:
+            type: object
+            properties:
+              rank: { type: integer }
+              user_id: { type: string, format: uuid }
+              username: { type: string }
+              display_name: { type: string }
+              score: { type: integer }
+              games_played: { type: integer }
+              submissions: { type: integer }
+              previous_rank: { type: [integer, "null"] }
+              rank_change: { type: [integer, "null"], description: "Positive means the player climbed." }
