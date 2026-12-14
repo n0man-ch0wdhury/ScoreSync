@@ -3,9 +3,10 @@ GO      ?= go
 BIN     := bin/scoresync
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMPOSE := docker compose
+GOLANGCI_LINT_VERSION ?= v2.16.0
 
 .PHONY: help up down logs build docker-build run-api run-worker test test-unit test-race benchmark vet fmt lint \
-        migrate-up migrate-down migrate-status seed create-admin rebuild cover
+        migrate-up migrate-down migrate-status seed create-admin rebuild cover backup restore
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-16s %s\n",$$1,$$2}'
@@ -52,8 +53,8 @@ vet: ## go vet
 fmt: ## gofmt
 	gofmt -w cmd internal tests api migrations
 
-lint: vet ## golangci-lint (via Docker) + vet
-	docker run --rm -v $(CURDIR):/app -w /app golangci/golangci-lint:latest golangci-lint run ./...
+lint: vet ## golangci-lint (pinned, via Docker) + vet
+	docker run --rm -v $(CURDIR):/app -w /app golangci/golangci-lint:$(GOLANGCI_LINT_VERSION) golangci-lint run ./...
 
 migrate-up: ## Apply migrations (compose)
 	$(COMPOSE) run --rm migrate migrate up
@@ -72,3 +73,9 @@ create-admin: ## Create an admin: make create-admin EMAIL=you@example.com
 
 rebuild: ## Rebuild all Redis leaderboards from PostgreSQL (compose)
 	$(COMPOSE) run --rm migrate rebuild -scope all
+
+backup: ## Back up PostgreSQL to ./backups (compose stack must be running)
+	scripts/backup.sh
+
+restore: ## Restore a backup and rebuild Redis: make restore FILE=backups/x.dump
+	scripts/restore.sh $(FILE)

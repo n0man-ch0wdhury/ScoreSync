@@ -1,0 +1,39 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose     # unclosed HTTP response bodies
+    - copyloopvar
+    - errorlint     # errors.Is/As instead of == and type assertions
+    - gosec         # security issues
+    - misspell
+    - nilerr        # returning nil after checking err != nil
+    - rowserrcheck  # rows.Err() not checked
+    - sqlclosecheck # rows/stmts not closed
+    - unconvert
+  settings:
+    gosec:
+      excludes:
+        - G115 # integer conversions are range-checked by domain validation
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Tests and benchmarks intentionally use math/rand, fixed test secrets
+      # and plain requests.
+      - path: _test\.go
+        linters: [gosec, bodyclose]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/n0man-ch0wdhury/scoresync
