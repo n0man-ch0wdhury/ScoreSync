@@ -211,12 +211,13 @@ type reportRowDTO struct {
 type reportDTO struct {
 	Scope          string         `json:"scope"`
 	Game           *gameRefDTO    `json:"game,omitempty"`
+	Competition    *gameRefDTO    `json:"competition,omitempty"`
 	PeriodType     string         `json:"period_type"`
 	PeriodKey      string         `json:"period_key,omitempty"`
 	PeriodStart    time.Time      `json:"period_start"`
 	PeriodEnd      time.Time      `json:"period_end"`
-	PreviousStart  time.Time      `json:"previous_period_start"`
-	PreviousEnd    time.Time      `json:"previous_period_end"`
+	PreviousStart  *time.Time     `json:"previous_period_start,omitempty"`
+	PreviousEnd    *time.Time     `json:"previous_period_end,omitempty"`
 	GeneratedAt    time.Time      `json:"generated_at"`
 	ScoreSemantics string         `json:"score_semantics"`
 	Rows           []reportRowDTO `json:"rows"`
@@ -243,11 +244,14 @@ func (s *Server) reportFromRequest(r *http.Request, gameID uuid.UUID) (*applicat
 func toReportDTO(rep *application.Report) reportDTO {
 	d := reportDTO{
 		Scope: "global", PeriodType: rep.PeriodType, PeriodKey: rep.PeriodKey,
-		PeriodStart: rep.Start, PeriodEnd: rep.End, PreviousStart: rep.PreviousStart, PreviousEnd: rep.PreviousEnd,
-		GeneratedAt: rep.GeneratedAt,
+		PeriodStart: rep.Start, PeriodEnd: rep.End, GeneratedAt: rep.GeneratedAt,
 		ScoreSemantics: "global points: sum over games of floor(value * global_weight * 100 / max_score); " +
 			"lower-is-better games use (max_score - value) in place of value",
 		Rows: make([]reportRowDTO, len(rep.Rows)),
+	}
+	if !rep.PreviousStart.IsZero() {
+		ps, pe := rep.PreviousStart, rep.PreviousEnd
+		d.PreviousStart, d.PreviousEnd = &ps, &pe
 	}
 	if rep.Game != nil {
 		d.Scope = "game"
@@ -256,6 +260,10 @@ func toReportDTO(rep *application.Report) reportDTO {
 		if rep.Game.LowerIsBetter() {
 			d.ScoreSemantics += ", lower is better"
 		}
+	}
+	if c := rep.Competition; c != nil {
+		d.Scope = "competition"
+		d.Competition = &gameRefDTO{ID: c.ID, Slug: c.Slug, Name: c.Name}
 	}
 	for i := range rep.Rows {
 		row := &rep.Rows[i]
@@ -291,8 +299,20 @@ func (s *Server) gameTopPlayersReport(w http.ResponseWriter, r *http.Request) {
 
 // exportCSV streams the report as CSV. Cells are neutralised against CSV
 // formula injection because usernames and display names are user-controlled.
+//
+// With competition_id the competition's final (or live) standings are
+// exported instead of a calendar window.
 func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
-	rep, err := s.reportFromRequest(r, uuid.Nil)
+	var rep *application.Report
+	compID, err := queryUUID(r, "competition_id")
+	if err == nil && compID != uuid.Nil {
+		var limit int64
+		if limit, err = queryInt(r, "limit", 100, 1, 1000); err == nil {
+			rep, err = s.svc.Reports.CompetitionReport(r.Context(), middleware.PrincipalFrom(r.Context()), compID, int(limit))
+		}
+	} else if err == nil {
+		rep, err = s.reportFromRequest(r, uuid.Nil)
+	}
 	if err != nil {
 		s.handlerError(w, r, err)
 		return

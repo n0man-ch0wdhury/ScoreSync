@@ -31,6 +31,8 @@ type submitResponse struct {
 	Stats       statsDTO             `json:"stats"`
 	Leaderboard leaderboardStatusDTO `json:"leaderboard"`
 	Replayed    bool                 `json:"replayed"`
+	// Competitions lists the live competitions this submission counted toward.
+	Competitions []competitionRefDTO `json:"competitions"`
 }
 
 func (s *Server) submitScore(w http.ResponseWriter, r *http.Request) {
@@ -60,11 +62,15 @@ func (s *Server) submitScore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := submitResponse{
-		Submission:  toSubmissionDTO(res.Submission),
-		Game:        gameRefDTO{ID: res.Game.ID, Slug: res.Game.Slug, Name: res.Game.Name},
-		Stats:       toStatsDTO(res.Stats, res.Game.ScoringStrategy),
-		Leaderboard: leaderboardStatusDTO{Status: res.SyncStatus},
-		Replayed:    res.Replayed,
+		Submission:   toSubmissionDTO(res.Submission),
+		Game:         gameRefDTO{ID: res.Game.ID, Slug: res.Game.Slug, Name: res.Game.Name},
+		Stats:        toStatsDTO(res.Stats, res.Game.ScoringStrategy),
+		Leaderboard:  leaderboardStatusDTO{Status: res.SyncStatus},
+		Replayed:     res.Replayed,
+		Competitions: make([]competitionRefDTO, 0, len(res.Competitions)),
+	}
+	for _, c := range res.Competitions {
+		body.Competitions = append(body.Competitions, competitionRefDTO{ID: c.ID, Slug: c.Slug, Name: c.Name, EndsAt: c.EndsAt})
 	}
 	if st := res.Standing; st != nil {
 		body.Leaderboard.Rank, body.Leaderboard.Total, body.Leaderboard.Percentile = &st.Rank, &st.Total, &st.Percentile

@@ -74,7 +74,7 @@ commands:
   api            run the HTTP API
   worker         run the outbox relay and background jobs
   migrate        up | down [N] | status
-  rebuild        rebuild Redis leaderboards from PostgreSQL (-scope all|global|game, -game-id)
+  rebuild        rebuild Redis leaderboards from PostgreSQL (-scope all|global|game|competition, -game-id, -competition-id)
   create-admin   create or promote an administrator (-email, -username; password via ADMIN_PASSWORD or stdin)
   seed           load demo games, users and scores
   healthcheck    GET a URL (default http://127.0.0.1:8080/health); exit 0 on 2xx
@@ -218,14 +218,27 @@ func runMigrate(ctx context.Context, cfg *config.Config, log *slog.Logger, args 
 
 func runRebuild(ctx context.Context, a *app.App, args []string) error {
 	fs := flag.NewFlagSet("rebuild", flag.ContinueOnError)
-	scope := fs.String("scope", "all", "all | global | game")
+	scope := fs.String("scope", "all", "all | global | game | competition")
 	gameID := fs.String("game-id", "", "game id (scope=game)")
+	compID := fs.String("competition-id", "", "competition id (scope=competition)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	s := domain.RebuildScope(*scope)
 	if !s.Valid() {
 		return fmt.Errorf("invalid scope %q", *scope)
+	}
+	start := time.Now()
+	if s == domain.RebuildCompetition {
+		id, err := uuid.Parse(*compID)
+		if err != nil {
+			return errors.New("-competition-id must be a UUID")
+		}
+		if err := a.Rebuilder.RebuildCompetition(ctx, id); err != nil {
+			return err
+		}
+		fmt.Printf("rebuild (competition %s) complete in %s\n", id, time.Since(start).Round(time.Millisecond))
+		return nil
 	}
 	id := uuid.Nil
 	if s == domain.RebuildGame {
@@ -234,7 +247,6 @@ func runRebuild(ctx context.Context, a *app.App, args []string) error {
 			return errors.New("-game-id must be a UUID")
 		}
 	}
-	start := time.Now()
 	if err := a.Rebuilder.RebuildScope(ctx, s, id); err != nil {
 		return err
 	}

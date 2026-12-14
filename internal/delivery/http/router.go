@@ -118,6 +118,7 @@ func (s *Server) Handler() http.Handler {
 			// Long-lived streams: no request timeout.
 			r.Get("/leaderboards/global/stream", s.globalStream)
 			r.Get("/leaderboards/games/{id}/stream", s.gameStream)
+			r.Get("/leaderboards/competitions/{id}/stream", s.competitionStream)
 
 			r.Group(func(r chi.Router) {
 				r.Use(mw.Timeout(s.cfg.RequestTimeout))
@@ -150,6 +151,14 @@ func (s *Server) Handler() http.Handler {
 					r.With(auth).Get("/{id}/scores/history", s.scoreHistory)
 				})
 
+				r.Route("/competitions", func(r chi.Router) {
+					r.Get("/", s.listCompetitions)
+					r.With(auth, admin).Post("/", s.createCompetition)
+					r.Get("/{id}", s.getCompetition)
+					r.With(auth, admin).Patch("/{id}", s.updateCompetition)
+					r.With(auth, admin).Delete("/{id}", s.deleteCompetition)
+				})
+
 				r.Route("/leaderboards", func(r chi.Router) {
 					r.Get("/global", s.globalBoard)
 					r.With(auth).Get("/global/around-me", s.globalAroundMe)
@@ -159,6 +168,9 @@ func (s *Server) Handler() http.Handler {
 					r.Get("/daily", s.periodBoard(domain.PeriodDaily))
 					r.Get("/weekly", s.periodBoard(domain.PeriodWeekly))
 					r.Get("/monthly", s.periodBoard(domain.PeriodMonthly))
+					r.Get("/competitions/{id}", s.competitionLeaderboard)
+					r.With(auth).Get("/competitions/{id}/me", s.competitionMe)
+					r.With(auth).Get("/competitions/{id}/around-me", s.competitionAroundMe)
 					r.With(auth).Get("/me", s.mySummary)
 					r.With(auth).Get("/me/history", s.myHistory)
 				})
@@ -167,6 +179,7 @@ func (s *Server) Handler() http.Handler {
 					r.Use(auth, admin)
 					r.Get("/top-players", s.topPlayersReport)
 					r.Get("/games/{id}/top-players", s.gameTopPlayersReport)
+					r.Get("/competitions/{id}/top-players", s.competitionReport)
 					r.Get("/export/csv", s.exportCSV)
 				})
 
