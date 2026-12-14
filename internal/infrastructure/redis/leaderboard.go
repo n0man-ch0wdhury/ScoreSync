@@ -22,7 +22,9 @@ const UpdatesChannel = "leaderboard:updates"
 // Key layout. Every key of one board shares the board's hash tag, so the
 // multi-key scripts below are valid on Redis Cluster.
 //
-//	{leaderboard:<board>}      ZSET  member = <inverted-ms>|<user-id>, score = value
+//	{leaderboard:<board>}      ZSET  member = <inverted-ms>|<user-id>, score = rank value
+//	                                 (the game value, negated for lower-is-better games,
+//	                                 so "higher score ranks first" holds for every board)
 //	{leaderboard:<board>}:m    HASH  user-id -> current member
 //	{leaderboard:<board>}:c    HASH  user-id:game-id -> "value:contribution" (global boards)
 func boardKey(b domain.Board) string { return "{leaderboard:" + b.String() + "}" }
@@ -189,7 +191,9 @@ func expireArg(t time.Time) string {
 func (s *LeaderboardStore) queueUpdate(ctx context.Context, pipe goredis.Pipeliner, u *domain.BoardUpdate) goredis.Cmder {
 	base := boardKey(u.Board)
 	member := domain.EncodeMember(u.UserID, u.AchievedAt)
-	value := strconv.FormatInt(u.Value, 10)
+	// Rank values make "strictly better" mean "strictly greater" for every
+	// game, so the scripts below need no knowledge of sort order.
+	value := strconv.FormatInt(domain.RankValue(u.Value, u.LowerIsBetter), 10)
 	if u.Board.Scope == domain.ScopeGlobal {
 		return applyGlobalScript.EvalSha(ctx, pipe, []string{base, membersKey(base), contribKey(base)},
 			u.UserID.String(), u.GameID.String(), value, strconv.FormatInt(u.Contribution, 10), member, expireArg(u.ExpireAt))
@@ -256,7 +260,7 @@ func (s *LeaderboardStore) Top(ctx context.Context, b domain.Board, offset, limi
 	}
 	entries := make([]domain.Entry, 0, len(rng.Val()))
 	for i, z := range rng.Val() {
-		e, err := entryFrom(z.Member, z.Score, offset+int64(i)+1)
+		e, err := entryFrom(z.Member, z.Score, offset+int64(i)+1, b.LowerIsBetter)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -265,13 +269,15 @@ func (s *LeaderboardStore) Top(ctx context.Context, b domain.Board, offset, limi
 	return entries, card.Val(), nil
 }
 
-func entryFrom(member any, score float64, rank int64) (domain.Entry, error) {
+// entryFrom decodes a sorted-set entry, turning the stored rank value back
+// into the game value.
+func entryFrom(member any, score float64, rank int64, lowerIsBetter bool) (domain.Entry, error) {
 	m, _ := member.(string)
 	uid, at, err := domain.DecodeMember(m)
 	if err != nil {
 		return domain.Entry{}, fmt.Errorf("decode member %q: %w", m, err)
 	}
-	return domain.Entry{Rank: rank, UserID: uid, Score: int64(score), AchievedAt: at}, nil
+	return domain.Entry{Rank: rank, UserID: uid, Score: domain.RankValue(int64(score), lowerIsBetter), AchievedAt: at}, nil
 }
 
 // Standing returns nil when the user is not on the board.
@@ -335,7 +341,7 @@ func parseStanding(b domain.Board, userID uuid.UUID, res any) (*domain.Standing,
 		return nil, err
 	}
 	st := &domain.Standing{
-		Board: b, UserID: userID, Rank: rank0 + 1, Score: int64(score), AchievedAt: at, Total: total,
+		Board: b, UserID: userID, Rank: rank0 + 1, Score: domain.RankValue(int64(score), b.LowerIsBetter), AchievedAt: at, Total: total,
 		Percentile: domain.Percentile(rank0+1, total),
 	}
 	around, _ := arr[5].([]any)
@@ -344,7 +350,7 @@ func parseStanding(b domain.Board, userID uuid.UUID, res any) (*domain.Standing,
 		if err != nil {
 			return nil, fmt.Errorf("standing: bad neighbour score")
 		}
-		e, err := entryFrom(around[i], sc, start+int64(i/2)+1)
+		e, err := entryFrom(around[i], sc, start+int64(i/2)+1, b.LowerIsBetter)
 		if err != nil {
 			return nil, err
 		}
@@ -447,7 +453,7 @@ func (bb *boardBuilder) Add(ctx context.Context, row application.SeedRow) error 
 	bb.rows++
 	if bb.board.Scope != domain.ScopeGlobal {
 		member := domain.EncodeMember(row.UserID, row.AchievedAt)
-		bb.pipe.ZAdd(ctx, bb.tmp[0], goredis.Z{Score: float64(row.Value), Member: member})
+		bb.pipe.ZAdd(ctx, bb.tmp[0], goredis.Z{Score: float64(domain.RankValue(row.Value, row.LowerIsBetter)), Member: member})
 		bb.pipe.HSet(ctx, bb.tmp[1], row.UserID.String(), member)
 		bb.queued += 2
 		return bb.maybeFlush(ctx)
@@ -461,7 +467,7 @@ func (bb *boardBuilder) Add(ctx context.Context, row application.SeedRow) error 
 		bb.curLatest = row.AchievedAt
 	}
 	bb.pipe.HSet(ctx, bb.tmp[2], row.UserID.String()+":"+row.GameID.String(),
-		strconv.FormatInt(row.Value, 10)+":"+strconv.FormatInt(row.Contribution, 10))
+		strconv.FormatInt(domain.RankValue(row.Value, row.LowerIsBetter), 10)+":"+strconv.FormatInt(row.Contribution, 10))
 	bb.queued++
 	return bb.maybeFlush(ctx)
 }
