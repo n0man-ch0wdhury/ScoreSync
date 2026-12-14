@@ -385,6 +385,15 @@ func (s *LeaderboardStore) Remove(ctx context.Context, b domain.Board, userID uu
 	return nil
 }
 
+// DeleteBoard removes a board and its auxiliary hashes.
+func (s *LeaderboardStore) DeleteBoard(ctx context.Context, b domain.Board) error {
+	base := boardKey(b)
+	if err := s.rdb.Del(ctx, base, membersKey(base), contribKey(base)).Err(); err != nil {
+		return fmt.Errorf("delete board %s: %w", b, err)
+	}
+	return nil
+}
+
 // Publish announces changed boards to every API instance.
 func (s *LeaderboardStore) Publish(ctx context.Context, boards []domain.Board) error {
 	if len(boards) == 0 {

@@ -20,11 +20,12 @@ import (
 //
 // rank_value is the game value, negated for lower-is-better games, which is
 // exactly what Redis stores as the sorted-set score.
-const (
-	// boardRows joins a stats row (alias s) with its game (g) and requires an
-	// active user; suspended users never appear on any board.
-	boardRows = `
-FROM user_game_stats s
+// boardRowsFrom joins an aggregate row (alias s: user_game_stats or
+// competition_entries, which share their columns) with its game (g) and
+// requires an active user; suspended users never appear on any board.
+func boardRowsFrom(table string) string {
+	return `
+FROM ` + table + ` s
 JOIN games g ON g.id = s.game_id
 JOIN users u ON u.id = s.user_id AND u.status = 'active'
 CROSS JOIN LATERAL (
@@ -35,7 +36,14 @@ CROSS JOIN LATERAL (
            CASE WHEN g.scoring_strategy = 'cumulative' THEN s.total_achieved_at ELSE s.best_achieved_at END AS achieved_at,
            g.sort_order = 'asc' AS lower_is_better
 ) v`
+}
 
+var (
+	boardRows       = boardRowsFrom("user_game_stats")
+	competitionRows = boardRowsFrom("competition_entries")
+)
+
+const (
 	// Global points: lower-is-better games score the distance below max_score.
 	contributionExpr = `LEAST(floor((CASE WHEN g.sort_order = 'asc' THEN GREATEST(g.max_score - v.value, 0) ELSE v.value END)::numeric
         * g.global_weight * 100 / g.max_score), 9007199254740991)::bigint`
@@ -43,6 +51,17 @@ CROSS JOIN LATERAL (
 	// rankOrder orders aggregated global rows (value = points, always higher first).
 	rankOrder = `ORDER BY value DESC, achieved_at ASC, user_id DESC`
 )
+
+// gameBoardSQL returns the FROM clause, filter and arguments selecting one
+// game board's rows: a calendar period of user_game_stats, or a
+// competition's entries. Placeholders start at $1.
+func gameBoardSQL(b domain.Board) (name, from, where string, args []any) {
+	if b.Period.Type == domain.PeriodCompetition {
+		return "Competition", competitionRows, "s.competition_id = $1", []any{b.Period.Key}
+	}
+	pt, start := periodArgs(b)
+	return "Game", boardRows, "s.game_id = $1 AND s.period_type = $2 AND s.period_start = $3", []any{b.GameID, pt, start}
+}
 
 // BoardRepo implements application.BoardSource, reading boards from the
 // source of truth for rebuilds and reconciliation.
@@ -72,9 +91,10 @@ SELECT s.user_id, s.game_id, v.value, v.achieved_at, v.lower_is_better, `+contri
 WHERE s.period_type = $1 AND s.period_start = $2 AND g.global_weight > 0
 ORDER BY s.user_id`, pt, start)
 		} else {
-			rows, err = tx.Query(ctx, `-- name: StreamGameBoard
-SELECT s.user_id, v.value, v.achieved_at, v.lower_is_better`+boardRows+`
-WHERE s.game_id = $1 AND s.period_type = $2 AND s.period_start = $3`, b.GameID, pt, start)
+			name, from, where, args := gameBoardSQL(b)
+			rows, err = tx.Query(ctx, `-- name: Stream`+name+`Board
+SELECT s.user_id, v.value, v.achieved_at, v.lower_is_better`+from+`
+WHERE `+where, args...)
 		}
 		if err != nil {
 			return err
@@ -113,9 +133,10 @@ func (r *BoardRepo) Count(ctx context.Context, b domain.Board) (int64, error) {
 SELECT count(DISTINCT s.user_id)`+boardRows+`
 WHERE s.period_type = $1 AND s.period_start = $2 AND g.global_weight > 0`, pt, start).Scan(&n)
 	} else {
-		err = r.db.q(ctx).QueryRow(ctx, `-- name: CountGameBoard
-SELECT count(*)`+boardRows+`
-WHERE s.game_id = $1 AND s.period_type = $2 AND s.period_start = $3`, b.GameID, pt, start).Scan(&n)
+		name, from, where, args := gameBoardSQL(b)
+		err = r.db.q(ctx).QueryRow(ctx, `-- name: Count`+name+`Board
+SELECT count(*)`+from+`
+WHERE `+where, args...).Scan(&n)
 	}
 	return n, mapErr("count board", err)
 }
@@ -135,10 +156,11 @@ SELECT user_id, value, achieved_at FROM (
     GROUP BY s.user_id
 ) agg `+rankOrder+` LIMIT $3`, pt, start, k)
 	} else {
-		rows, err = r.db.q(ctx).Query(ctx, `-- name: TopKGame
-SELECT s.user_id, v.value, v.achieved_at`+boardRows+`
-WHERE s.game_id = $1 AND s.period_type = $2 AND s.period_start = $3
-ORDER BY v.rank_value DESC, v.achieved_at ASC, s.user_id DESC LIMIT $4`, b.GameID, pt, start, k)
+		name, from, where, args := gameBoardSQL(b)
+		rows, err = r.db.q(ctx).Query(ctx, `-- name: TopK`+name+`
+SELECT s.user_id, v.value, v.achieved_at`+from+`
+WHERE `+where+`
+ORDER BY v.rank_value DESC, v.achieved_at ASC, s.user_id DESC LIMIT $`+fmt.Sprint(len(args)+1), append(args, k)...)
 	}
 	if err != nil {
 		return nil, mapErr("top k", err)

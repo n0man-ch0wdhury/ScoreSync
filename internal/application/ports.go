@@ -181,6 +181,56 @@ type ScoreRepository interface {
 	History(ctx context.Context, userID, gameID uuid.UUID, page PageRequest) ([]domain.Submission, string, error)
 }
 
+// --- Competitions --------------------------------------------------------------
+
+type CompetitionFilter struct {
+	GameID uuid.UUID               // uuid.Nil = any game
+	State  domain.CompetitionState // empty = any
+	Now    time.Time
+	Page   PageRequest
+}
+
+// CompetitionEntry is one player's aggregate inside a competition.
+type CompetitionEntry struct {
+	Competition domain.Competition
+	Stats       domain.Stats
+}
+
+type CompetitionRepository interface {
+	Create(ctx context.Context, c *domain.Competition) error
+	GetByID(ctx context.Context, id uuid.UUID) (*domain.Competition, error)
+	// GetMany returns the existing competitions among ids.
+	GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]domain.Competition, error)
+	// Update persists name, description and window.
+	Update(ctx context.Context, c *domain.Competition) error
+	Delete(ctx context.Context, id uuid.UUID) error
+	List(ctx context.Context, f CompetitionFilter) ([]domain.Competition, string, error)
+	// EndingAfter lists competitions whose window ends after t (live boards).
+	EndingAfter(ctx context.Context, t time.Time) ([]domain.Competition, error)
+
+	// LockGameShared / LockGameExclusive take a transaction-scoped advisory
+	// lock on a game's competitions. Submissions hold it shared (they never
+	// block each other); creating or re-windowing a competition holds it
+	// exclusively, so a backfill can never miss an in-flight submission.
+	LockGameShared(ctx context.Context, gameID uuid.UUID) error
+	LockGameExclusive(ctx context.Context, gameID uuid.UUID) error
+
+	// LiveForGame lists competitions of the game whose window contains at.
+	LiveForGame(ctx context.Context, gameID uuid.UUID, at time.Time) ([]domain.Competition, error)
+	// UpsertEntries folds a submission into each competition (absolute
+	// post-update state, in the order of comps).
+	UpsertEntries(ctx context.Context, s *domain.Submission, comps []domain.Competition, lowerIsBetter bool) ([]domain.Stats, error)
+	// Backfill recomputes every entry of c from score_submissions in its window.
+	Backfill(ctx context.Context, c *domain.Competition, lowerIsBetter bool) (int64, error)
+	// UserEntries lists a user's entries in competitions ending after t.
+	UserEntries(ctx context.Context, userID uuid.UUID, endsAfter time.Time) ([]CompetitionEntry, error)
+
+	// Final standings straight from PostgreSQL (used once Redis keys expire).
+	Page(ctx context.Context, b domain.Board, offset, limit int64) ([]domain.Entry, int64, error)
+	Standing(ctx context.Context, b domain.Board, userID uuid.UUID, radius int64) (*domain.Standing, error)
+	Report(ctx context.Context, competitionID uuid.UUID, limit int) ([]ReportRow, error)
+}
+
 // --- Outbox --------------------------------------------------------------------
 
 type OutboxStatus string
@@ -264,6 +314,8 @@ type LeaderboardStore interface {
 	Standings(ctx context.Context, boards []domain.Board, userID uuid.UUID) ([]*domain.Standing, error)
 	Count(ctx context.Context, b domain.Board) (int64, error)
 	Remove(ctx context.Context, b domain.Board, userID uuid.UUID, gameIDs []uuid.UUID) error
+	// DeleteBoard drops a whole board (e.g. a deleted competition).
+	DeleteBoard(ctx context.Context, b domain.Board) error
 	NewBuilder(ctx context.Context, b domain.Board, expireAt time.Time) (BoardBuilder, error)
 	Publish(ctx context.Context, boards []domain.Board) error
 }
