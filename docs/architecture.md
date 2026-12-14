@@ -327,8 +327,9 @@ Failure analysis:
 
 ## 10. API surface
 
-The full specification is in [`openapi.yaml`](openapi.yaml), with examples in
-[`api-examples.md`](api-examples.md). Everything is versioned under `/api/v1`.
+The full specification is in [`api/openapi.yaml`](../api/openapi.yaml) (also served at
+`GET /openapi.yaml`), with example requests in [`api-examples.md`](api-examples.md).
+Everything is versioned under `/api/v1`.
 
 | Area | Endpoints |
 |---|---|
