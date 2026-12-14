@@ -186,6 +186,21 @@ What a real game would additionally need (documented, out of scope):
   handles roughly 100k+ simple ops/s. Beyond that, the next step is sharding the board by
   `user_id` hash into N sub-boards with a merge-on-read top-N. We have not built that.
 
+### A11. How do ad-hoc competitions stay consistent?
+
+* Competitions are another kind of game board, reusing the Lua scripts, member
+  encoding, rebuilder and reconciler, rather than a parallel ranking system.
+* Membership is decided in the submission transaction under a **shared** per-game
+  advisory lock. Creating a competition or changing its window holds the lock
+  **exclusively**, then recomputes entries from history. Because of the lock, the
+  recompute can neither miss nor double-count a submission that is in flight.
+  Submissions only take the lock shared, so they never block each other.
+* Events carry membership as of submission time, and workers re-validate it against the
+  current window before applying. This makes window edits and deletions safe against
+  late or replayed events.
+* *Rejected:* computing competition boards on the fly from `score_submissions`. That
+  is correct but O(n) per read, and it loses the real-time sorted-set path.
+
 ---
 
 ## Part B — Technology decisions
@@ -297,7 +312,7 @@ containers. The full suite runs with `-race`.
 | Idempotency key | Required on score submission (1–128 chars, scoped per user, retained with the submission permanently). |
 | Leaderboard reads | Public (no auth). `/me` variants require auth. Rate-limited per IP. |
 | Reports | ADMIN only. They expose per-user activity (submission counts). |
-| Competitions | "Competition period" means the calendar periods (daily/weekly/monthly). Ad-hoc competitions with custom windows are future work and would fit as a new board type. |
+| Competitions | Both are supported. Calendar periods (daily/weekly/monthly) work as competitions, and so do ad-hoc competitions over a custom window, for one game each. Every in-window submission counts, with no registration. Multi-game ad-hoc competitions are future work. |
 | Game deletion | `DELETE` is allowed only when the game has no submissions (otherwise `409`, deactivate instead). History is never destroyed. |
 | Account statuses | `active` and `suspended`. Self-service account deletion (GDPR) is future work. |
 | Refresh transport | JSON body. A cookie-based variant for browsers is future work. |

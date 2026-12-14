@@ -89,6 +89,34 @@ curl -s -X POST $API/admin/leaderboards/rebuild -H "Authorization: Bearer $ADMIN
 curl -s "$API/admin/outbox?status=dead" -H "Authorization: Bearer $ADMIN"
 ```
 
+## Competitions
+
+```bash
+# A two-hour cup on one game. Windows may also lie in the past: entries are
+# backfilled from submission history.
+CUP=$(curl -s $API/competitions -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d "{\"game_id\":\"$GAME\",\"slug\":\"evening-cup\",\"name\":\"Evening Cup\",
+       \"starts_at\":\"2026-12-14T18:00:00Z\",\"ends_at\":\"2026-12-14T20:00:00Z\"}" | jq -r .id)
+
+curl -s "$API/competitions?state=live"                       # scheduled | live | ended
+curl -s "$API/leaderboards/competitions/$CUP?limit=10"         # live; "source":"archive" long after it ends
+curl -s "$API/leaderboards/competitions/$CUP/around-me" -H "Authorization: Bearer $TOKEN"
+curl -N  $API/leaderboards/competitions/$CUP/stream            # SSE
+
+# Submissions inside the window count automatically; the response lists them:
+#   "competitions":[{"id":"...","slug":"evening-cup","name":"Evening Cup","ends_at":"..."}]
+
+curl -s -X PATCH $API/competitions/$CUP -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"ends_at":"2026-12-14T21:00:00Z"}'                      # entries recomputed, board rebuilt
+curl -s "$API/reports/competitions/$CUP/top-players" -H "Authorization: Bearer $ADMIN"
+curl -s "$API/reports/export/csv?competition_id=$CUP" -H "Authorization: Bearer $ADMIN" -o cup.csv
+```
+
+## Interactive docs
+
+Open `http://localhost:8080/docs` for Swagger UI. Use **Authorize** with an
+`access_token` from `/auth/login` to try authenticated endpoints.
+
 ## Error format
 
 Every error uses one envelope:

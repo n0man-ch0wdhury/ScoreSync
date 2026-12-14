@@ -85,6 +85,8 @@ ones that matter most operationally:
 | `RECONCILE_INTERVAL` | 15m | Drift detection and automatic rebuild |
 | `ARCHIVE_TOP_N` | 10000 | Rows frozen per board when a period closes |
 | `SSE_MAX_CLIENTS` | 5000 | SSE capacity per replica |
+| `RETENTION_COMPETITION` | 720h | How long an ended competition stays live in Redis before reads fall back to PostgreSQL |
+| `DOCS_ENABLED` | true | Serve Swagger UI at `/docs`. Its CSP allows only the pinned, SRI-checked swagger-ui assets from jsDelivr. Set `false` to hide it |
 
 ## Metrics
 
@@ -151,6 +153,7 @@ drift points to a bug or to manual Redis edits. Rebuild on demand:
 ```bash
 make rebuild                                                  # all live boards
 docker compose run --rm migrate rebuild -scope game -game-id <uuid>
+docker compose run --rm migrate rebuild -scope competition -competition-id <uuid>
 # or via the API as an admin: POST /api/v1/admin/leaderboards/rebuild {"scope":"global"}
 ```
 

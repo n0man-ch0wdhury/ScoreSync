@@ -6,6 +6,8 @@ the source of truth, and **Redis Sorted Sets** serve the rankings. A
 
 * Global, per-game, daily, weekly, monthly and all-time leaderboards; rank, percentile,
   around-me, pagination; live updates over Server-Sent Events
+* Ad-hoc competitions over custom time windows (retroactive or scheduled, editable),
+  with live boards, SSE, reports and permanent final standings
 * Higher-is-better and lower-is-better games (`sort_order: asc` for times, strokes,
   moves), with best or cumulative scoring
 * Deterministic tie-breaks (earliest achiever wins) encoded in the sorted-set member
@@ -24,7 +26,7 @@ the source of truth, and **Redis Sorted Sets** serve the rankings. A
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | System and ER diagrams, Redis key design, algorithms, write/read paths, failure analysis |
 | [docs/architecture-decisions.md](docs/architecture-decisions.md) | Answers to the ten design questions, technology ADRs, explicit assumptions |
-| [api/openapi.yaml](api/openapi.yaml) | OpenAPI 3.1 spec (also served at `GET /openapi.yaml`) |
+| [api/openapi.yaml](api/openapi.yaml) | OpenAPI 3.1 spec, served at `GET /openapi.yaml` and rendered by **Swagger UI at `/docs`** |
 | [docs/api-examples.md](docs/api-examples.md) | Copy-paste `curl` flows and the error format |
 | [docs/operations.md](docs/operations.md) | Deployment, configuration, metrics and alerts, runbook, backup and recovery |
 
@@ -37,7 +39,7 @@ make seed                     # demo games, 60 players, scores (prints generated
 curl localhost:8080/api/v1/leaderboards/global
 ```
 
-Grafana runs on `localhost:3000` (with the "ScoreSync Overview" dashboard) and
+Interactive API docs (Swagger UI) are at `localhost:8080/docs`. Grafana runs on `localhost:3000` (with the "ScoreSync Overview" dashboard) and
 Prometheus on `localhost:9090`. `make backup` / `make restore FILE=...` protect the
 database. See [docs/operations.md](docs/operations.md).
 
@@ -77,11 +79,12 @@ make help
     query is valid;
   * a backup and restore round trip returned the data exactly;
   * a SIGTERM drained an API replica gracefully in about 3 s.
-* `go test -race ./...` passes: unit tests plus 25 integration tests. The integration
+* `go test -race ./...` passes: unit tests plus 28 integration tests. The integration
   tests cover auth, refresh reuse, lockout, RBAC, input hardening, idempotency,
   concurrency, outbox retry and dead-letter, rebuild under concurrent writes,
   reconciliation after Redis loss, suspension, archive, reports, CSV, SSE and
-  lower-is-better games.
+  lower-is-better games, and ad-hoc competitions (including competition creation
+  racing concurrent submissions).
 
 Benchmarks on a 100k-player board (concurrent rows use `RunParallel`, so ns/op is
 aggregate):
@@ -102,8 +105,8 @@ These are laptop and loopback numbers, not production capacity claims.
 
 ## Known limitations
 
-* Ad-hoc competitions with custom windows and cookie-based refresh tokens for browsers
-  are not implemented yet. See the assumptions in
+* Competitions span a single game; multi-game ad-hoc competitions and cookie-based
+  refresh tokens for browsers are not implemented yet. See the assumptions in
   [architecture-decisions.md](docs/architecture-decisions.md).
 * Rank history covers only the top `ARCHIVE_TOP_N` players per board, from the day the
   worker first ran.

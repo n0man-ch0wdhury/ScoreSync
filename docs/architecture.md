@@ -176,6 +176,7 @@ scripts stay valid under Redis Cluster.
 | `{leaderboard:weekly:2026-W51}` | ZSET | Global weekly (ISO week) |
 | `{leaderboard:monthly:2026-12}` | ZSET | Global monthly |
 | `{leaderboard:game:<id>:daily:2026-12-14}` | ZSET | Game daily (also `:weekly:`, `:monthly:`) |
+| `{leaderboard:game:<id>:competition:<cid>}` | ZSET | Ad-hoc competition (see §6a); expires `ends_at` + `RETENTION_COMPETITION` |
 | `<board>:m` | HASH | `user_id → current member` (member lookup for rank queries) |
 | `<board>:c` | HASH | global boards only: `user_id:game_id → "value:contribution"` |
 | `ratelimit:<policy>:<identity>` | STRING | GCRA theoretical arrival time |
@@ -286,6 +287,44 @@ at or above. Rank 1 of N gives 100. `rank` is 1-based.
   snapshots the all-time boards (global and per game) for rank history. Leaderboard
   endpoints fall back to the archive once a live key has expired.
 
+## 6a. Ad-hoc competitions
+
+A competition ranks **one game** over a custom window `[starts_at, ends_at)`, from
+1 minute to 366 days, using exact RFC 3339 instants rather than calendar periods. Every
+submission to the game whose server receive time falls inside the window counts
+automatically, with no registration. The game's scoring strategy and sort order apply.
+
+* **Storage:** `competition_entries` holds absolute per-player aggregates with the same
+  columns and semantics as `user_game_stats`, so the shared ranking SQL applies
+  unchanged. Final standings are permanent in PostgreSQL.
+* **Write path:**
+  1. Inside the submission transaction, take a **shared** per-game advisory lock.
+  2. Read the live competitions of the game.
+  3. Upsert their entries.
+  4. Add each competition's absolute value to the `ScoreRecorded` event.
+
+  The competition board is then an ordinary game board in Redis (period type
+  `competition`), updated by the same Lua scripts with the same tie-breaks.
+* **Create or re-window:**
+  1. Take the game's **exclusive** lock. This waits for in-flight submissions, and later
+     submissions see the new window.
+  2. Recompute all entries from `score_submissions` in the window (backfill), so
+     retroactive competitions work.
+  3. Enqueue a `rebuild_requested{scope: competition}` event in the same transaction.
+
+  An integration test races creation against concurrent submissions and checks that
+  entries equal the aggregate over history.
+* **Stale events:** an event records the competitions it belonged to *at submission
+  time*. Before applying, workers (and rebuild replay) re-check membership against the
+  competition's *current* window in one batched query. Values for deleted competitions,
+  or windows that no longer contain the submission, are dropped, so an edit can never
+  be undone by a late event.
+* **Reads:** live from Redis until `ends_at + RETENTION_COMPETITION` (default 30 days),
+  then from `competition_entries` (`source: "archive"`), for both pages and standings.
+  The reconciler covers started, unexpired competition boards like any other board.
+* **Suspension:** suspended users are removed from competition boards and restored on
+  reactivation, exactly like period boards.
+
 ## 7. Write path and consistency
 
 ```mermaid
@@ -362,10 +401,11 @@ Everything is versioned under `/api/v1`.
 | Users | `GET/PATCH /users/me`, `POST /users/me/password`, `GET /users/me/games`, `GET /users/{id}/profile` |
 | Games | `POST /games` (admin), `GET /games`, `GET /games/{id}`, `PATCH /games/{id}` (admin), `DELETE /games/{id}` (admin), `GET /games/{id}/stats` |
 | Scores | `POST /games/{id}/scores`, `GET /games/{id}/scores/me`, `GET /games/{id}/scores/history` |
-| Leaderboards | `GET /leaderboards/global`, `/global/around-me`, `/global/stream`, `/games/{id}`, `/games/{id}/me`, `/games/{id}/around-me`, `/games/{id}/stream`, `/daily`, `/weekly`, `/monthly`, `/me`, `/me/history` |
-| Reports (admin) | `GET /reports/top-players`, `/reports/games/{id}/top-players`, `/reports/export/csv` |
+| Competitions | `GET /competitions`, `GET /competitions/{id}`, `POST`/`PATCH`/`DELETE` (admin) |
+| Leaderboards | `GET /leaderboards/competitions/{id}`, `/{id}/me`, `/{id}/around-me`, `/{id}/stream`, `GET /leaderboards/global`, `/global/around-me`, `/global/stream`, `/games/{id}`, `/games/{id}/me`, `/games/{id}/around-me`, `/games/{id}/stream`, `/daily`, `/weekly`, `/monthly`, `/me`, `/me/history` |
+| Reports (admin) | `GET /reports/top-players`, `/reports/games/{id}/top-players`, `/reports/competitions/{id}/top-players`, `/reports/export/csv` (`competition_id` optional) |
 | Admin | `GET /admin/users`, `PATCH /admin/users/{id}`, `POST /admin/leaderboards/rebuild`, `GET /admin/outbox`, `POST /admin/outbox/{id}/retry` |
-| Ops | `GET /health`, `GET /ready`, `GET /metrics` (separate port by default), `GET /openapi.yaml` |
+| Ops | `GET /health`, `GET /ready`, `GET /metrics` (separate port by default), `GET /openapi.yaml`, `GET /docs` (Swagger UI) |
 
 ## 11. Observability
 
